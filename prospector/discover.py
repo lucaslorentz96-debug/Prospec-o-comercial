@@ -49,7 +49,7 @@ NAO_LOJAS = re.compile(
     r"instagram|tiktok|linkedin|twitter|x|pinterest|reddit|wikipedia|reclameaqui|jusbrasil|globo|uol|terra|ig|"
     r"estadao|folha|abril|shopify|nuvemshop|tray|lojaintegrada|wix|wordpress|blogspot|medium|zoom|buscape|"
     r"jacotei|bondfaro|promobit|pelando|cuponomia|meliuz|tudocelular|tecmundo|canaltech|gov|jivochat|loggi|"
-    r"ecommercenapratica|sebrae|yampi|bling|hostgator|locaweb)\.",
+    r"ecommercenapratica|sebrae|yampi|bling|hostgator|locaweb|lojasvirtuais-br|userede|cielo|getnet|stone|pagseguro|pagar)\.",
     re.I,
 )
 

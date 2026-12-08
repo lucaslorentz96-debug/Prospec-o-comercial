@@ -53,7 +53,7 @@ ECOMMERCE_HINTS = re.compile(
     re.I,
 )
 PRODUCT_URL = re.compile(r"/produtos?/[^/]+|/products?/[^/]+|/p/[^/]+|-p\d+(?:\.html)?$|/\d+-[a-z0-9-]+\.html$|/[a-z0-9-]+-\d{3,}/?$", re.I)
-TEXT_PAY_WINDOW = re.compile(r"pagamento|pague|parcel|cart[aã]o|cart[õo]es|adquirente|processad|cr[eé]dito|d[eé]bito", re.I)
+TEXT_PAY_WINDOW = re.compile(r"pagamento|parcelamento|maquininha|credenciad|portal|cart[aã]o|cart[õo]es|adquirente|processad|cr[eé]dito|d[eé]bito", re.I)
 
 
 @dataclass
@@ -270,7 +270,8 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
         for pat in sig["texto"]:
             for m in re.finditer(pat, text):
                 win = text[max(0, m.start() - 120): m.end() + 120]
-                if not TEXT_PAY_WINDOW.search(win):
+                near = text[max(0, m.start() - 60): m.end() + 60]
+                if not TEXT_PAY_WINDOW.search(near):
                     continue
                 if gw == "Rede" and S.REDE_FALSE_POSITIVE.search(win):
                     continue

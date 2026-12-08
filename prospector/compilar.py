@@ -1,7 +1,8 @@
 """Junta os .json de várias varreduras numa planilha única, com abas por interesse comercial.
 
 Uso:
-    python -m prospector.compilar resultados/*.json -o resultados/prospeccao_final.xlsx --alvo Rede
+    python -m prospector.compilar antigo.json recente.json -o resultados/prospeccao_final.xlsx --alvo Rede
+    (quando um site aparece em mais de um arquivo, vale o do arquivo mais à direita)
 
 Abas geradas:
   <alvo>                 lojas que usam o gateway-alvo (confirmado e provável)
@@ -17,6 +18,7 @@ import re
 from pathlib import Path
 
 from . import signatures as S
+from .discover import NAO_LOJAS
 
 COLS = ["site", "titulo", "nicho", "usa_alvo", "evidencia_alvo", "gateways", "plataforma", "emails", "telefones",
         "whatsapp", "instagram", "cnpj", "status", "descricao", "url_final"]
@@ -41,11 +43,12 @@ def load(paths: list[str]) -> list[dict]:
             key = re.sub(r"^https?://(www\.)?", "", r["site"]).rstrip("/")
             r.setdefault("usa_alvo", r.pop("usa_rede", "nao"))
             r.setdefault("evidencia_alvo", r.pop("evidencia_rede", ""))
+            if NAO_LOJAS.search(key.split("/")[0] + "."):
+                continue  # marketplaces, plataformas e os próprios gateways não são prospects
             old = rows.get(key)
-            # mantém a linha com mais informação
-            if old is None or (len(r.get("gateways", "")) + r.get("paginas_lidas", 0)) > (
-                len(old.get("gateways", "")) + old.get("paginas_lidas", 0)
-            ):
+            # arquivos posteriores prevalecem (passe a varredura mais recente por último),
+            # exceto quando a nova leitura falhou e a antiga não
+            if old is None or r.get("status") == "ok" or old.get("status") != "ok":
                 if old and old.get("nicho") and not r.get("nicho"):
                     r["nicho"] = old["nicho"]
                 rows[key] = r

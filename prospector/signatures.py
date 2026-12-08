@@ -32,12 +32,13 @@ GATEWAYS = {
         # o token precisa terminar ali (rede.png, logo-rede.svg, alt="Rede") ou seguir com logo/ícone/itaú;
         # "rede-bahia", "rede-tv" etc. não contam.
         "media": [r"(?<![a-z])(?:e-?rede|redecard|rede)(?=$|[\s._0-9]|-(?:logo|icon|icone|pagamento|itau|card|cartao|credito|bandeira)\b)"],
-        "texto": [r"\b(?:e\.Rede|e-Rede|eRede|Redecard|Itaú Rede|Rede Itaú)\b", r"(?<![A-Za-zÀ-ú.-])Rede(?![A-Za-zÀ-ú])"],
+        "texto": [r"\b(?:e\.Rede|e-Rede|eRede|Redecard|Itaú Rede|Rede Itaú)\b", r"(?<![A-Za-zÀ-ú.-])Rede(?![A-Za-zÀ-ú])(?! (?!Itaú)[A-ZÀ-Ú][a-zà-ú]+)(?! [&e] )"],
         # frases inequívocas no texto (contam como evidência média = "sim")
         "texto_forte": [
             r"(?:processad[ao]s?|intermediad[ao]s?|realizad[ao]s?|feit[ao]s?) (?:pel[ao]|via|através d[ao]) (?:adquirente )?(?:e\.?Rede|Rede|Redecard)\b",
             r"\b(?:adquirente|credenciadora|gateway)(?: de pagamento)?:? (?:e\.?Rede|Rede|Redecard)\b",
             r"\bportal (?:da )?Rede\b", r"\bmaxiPago\b",
+            r"por intermédio d[ao] (?:plataforma |empresa |adquirente )?(?:[\wÀ-ú.]+ e )?(?:e\.?Rede|Rede|Redecard)\b",
         ],
     },
     "Cielo": {
@@ -115,7 +116,7 @@ REDE_FALSE_POSITIVE = re.compile(
     r"rede[s]?[\s_-]*(?:sociai?s|social)|nossa[s]? rede|rede de (?:lojas|parceiros|revend|distrib|farm|supermerc|assist)|"
     r"rede[\s_-]*(?:wifi|wi-fi|lan|ethernet|el[eé]trica|de pesca|de dormir|de prote)|cabo[s]? de rede|"
     r"placa de rede|redeneural|lojasrede|redeloja|switch(?:es|s)? de rede|adaptador(?:es)? de rede|"
-    r"roteador|repetidor|rede \d+/\d+|mbps|gigabit|\busb\b|hdmi|bluetooth|wi-?fi|duplex|impressora|lga ?\d+|ddr\d|rede (?:wireless|sem fio|mesh|lan|ethernet)|conector(?:es)? de rede|rack|patch|"
+    r"roteador|repetidor|rede \d+/\d+|mbps|gigabit|rj-?45|cat ?\d|keystone|tomada|\busb\b|hdmi|bluetooth|wi-?fi|duplex|impressora|lga ?\d+|ddr\d|rede (?:wireless|sem fio|mesh|lan|ethernet)|conector(?:es)? de rede|rack|patch|"
     r"linkedin|instagram|facebook|twitter|youtube|tiktok|whatsapp|pinterest|telegram|share|compartilh|enviar|"
     r"rede[\s_-]?(?:globo|bahia|tv|record|vida|minas|amaz[oô]nica|sul|bandeirantes|clube|gazeta|massa|anhanguera)|"
     r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede",
