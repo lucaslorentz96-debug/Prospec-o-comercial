@@ -16,6 +16,7 @@ GATEWAYS = {
     "Rede": {
         # Só tokens técnicos inequívocos (domínio da API, plugins, gateway maxiPago da Rede).
         "forte": [
+            r"pag_peq\w*?(?:e?rede|redecard)\.(?:png|gif|jpe?g|svg)",  # ícones de pagamento da Tray
             r"userede\.com\.br",
             r"api\.userede",
             r"woo-rede",
@@ -34,32 +35,32 @@ GATEWAYS = {
         "texto": [r"\b(?:e\.Rede|e-Rede|eRede|Redecard|Itaú Rede|Rede Itaú)\b", r"(?<![A-Za-zÀ-ú.-])Rede(?![A-Za-zÀ-ú])"],
     },
     "Cielo": {
-        "forte": [r"cielo\.com\.br", r"cieloecommerce", r"braspag\.com\.br"],
+        "forte": [r"pag_peq\w*?(?:cielo)\.(?:png|gif|jpe?g|svg)", r"cielo\.com\.br", r"cieloecommerce", r"braspag\.com\.br"],
         "media": [r"(?<![a-z])cielo(?![a-z])"],
         "texto": [r"\bCielo\b"],
     },
     "Getnet": {
-        "forte": [r"getnet\.com\.br", r"globalgetnet"],
+        "forte": [r"pag_peq\w*?(?:getnet)\.(?:png|gif|jpe?g|svg)", r"getnet\.com\.br", r"globalgetnet"],
         "media": [r"(?<![a-z])getnet(?![a-z])"],
         "texto": [r"\bGetnet\b"],
     },
     "Stone": {
-        "forte": [r"stone\.com\.br", r"stone\.co\b"],
+        "forte": [r"pag_peq\w*?(?:stone)\.(?:png|gif|jpe?g|svg)", r"stone\.com\.br", r"stone\.co\b"],
         "media": [r"(?<![a-z])stone[_-]?(?:pagamentos|logo|pay)?(?![a-z])"],
         "texto": [r"\bStone Pagamentos\b"],
     },
     "Pagar.me": {
-        "forte": [r"pagar\.me", r"pagarme"],
+        "forte": [r"pag_peq\w*?(?:pagarme)\.(?:png|gif|jpe?g|svg)", r"pagar\.me", r"pagarme"],
         "media": [r"(?<![a-z])pagar[\.-]?me(?![a-z])"],
         "texto": [r"\bPagar\.me\b"],
     },
     "PagSeguro/PagBank": {
-        "forte": [r"pagseguro\.uol\.com\.br", r"pagseguro\.com", r"pagbank\.com\.br", r"stc\.pagseguro"],
+        "forte": [r"pag_peq\w*?(?:pagseguro|pagbank)\.(?:png|gif|jpe?g|svg)", r"pagseguro\.uol\.com\.br", r"pagseguro\.com", r"pagbank\.com\.br", r"stc\.pagseguro"],
         "media": [r"(?<![a-z])(?:pagseguro|pagbank)(?![a-z])"],
         "texto": [r"\b(?:PagSeguro|PagBank)\b"],
     },
     "Mercado Pago": {
-        "forte": [r"mercadopago\.com", r"sdk\.mercadopago", r"mercadopago\.js"],
+        "forte": [r"pag_peq\w*?(?:mercadopago)\.(?:png|gif|jpe?g|svg)", r"mercadopago\.com", r"sdk\.mercadopago", r"mercadopago\.js"],
         "media": [r"(?<![a-z])mercado[_-]?pago(?![a-z])"],
         "texto": [r"\bMercado ?Pago\b"],
     },
@@ -68,10 +69,10 @@ GATEWAYS = {
     "Yampi Pay": {"forte": [r"yampi-?pay", r"checkout\.yampi"], "media": [], "texto": []},
     "Adyen": {"forte": [r"adyen\.com", r"adyen"], "media": [r"(?<![a-z])adyen(?![a-z])"], "texto": [r"\bAdyen\b"]},
     "EBANX": {"forte": [r"ebanx\.com", r"ebanx"], "media": [r"(?<![a-z])ebanx(?![a-z])"], "texto": [r"\bEBANX\b"]},
-    "PayPal": {"forte": [r"paypal\.com/sdk", r"paypalobjects\.com"], "media": [r"(?<![a-z])paypal(?![a-z])"], "texto": [r"\bPayPal\b"]},
+    "PayPal": {"forte": [r"pag_peq\w*?(?:paypal)\.(?:png|gif|jpe?g|svg)", r"paypal\.com/sdk", r"paypalobjects\.com"], "media": [r"(?<![a-z])paypal(?![a-z])"], "texto": [r"\bPayPal\b"]},
     "Asaas": {"forte": [r"asaas\.com"], "media": [r"(?<![a-z])asaas(?![a-z])"], "texto": [r"\bAsaas\b"]},
     "Iugu": {"forte": [r"iugu\.com", r"js\.iugu"], "media": [r"(?<![a-z])iugu(?![a-z])"], "texto": [r"\bIugu\b"]},
-    "Vindi/Yapay": {"forte": [r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
+    "Vindi/Yapay": {"forte": [r"pag_peq\w*?(?:traycheckout|yapay|vindi)\.(?:png|gif|jpe?g|svg)", r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
     "Appmax": {"forte": [r"appmax\.com\.br"], "media": [r"(?<![a-z])appmax(?![a-z])"], "texto": [r"\bAppmax\b"]},
     "PagHiper": {"forte": [r"paghiper\.com"], "media": [r"(?<![a-z])paghiper(?![a-z])"], "texto": [r"\bPagHiper\b"]},
     "Safrapay": {"forte": [r"safrapay"], "media": [r"(?<![a-z])safrapay(?![a-z])"], "texto": [r"\bSafrapay\b"]},

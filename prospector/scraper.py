@@ -301,12 +301,25 @@ def _payment_links(soup: BeautifulSoup, base_url: str) -> list[str]:
                     out.append(clean)
     out = out[:MAX_EXTRA_PAGES]
     # + uma página de produto: widgets de parcelamento costumam revelar o gateway
+    prod = None
     for a in soup.find_all("a", href=True):
         href = urljoin(base_url, a["href"]).split("#")[0]
         p = urlparse(href)
         if p.netloc == host and PRODUCT_URL.search(p.path) and href not in out:
-            out.append(href)
+            prod = href
             break
+    if not prod:  # fallback: link dentro de um card de produto (Tray, temas próprios…)
+        for card in soup.select('[class*="product"], [class*="produto"], [itemtype*="Product"]'):
+            a = card.find("a", href=True)
+            if not a:
+                continue
+            href = urljoin(base_url, a["href"]).split("#")[0]
+            p = urlparse(href)
+            if p.netloc == host and p.path.strip("/") and href not in out and not re.search(r"carrinho|cart|login|conta|categoria", p.path, re.I):
+                prod = href
+                break
+    if prod:
+        out.append(prod)
     return out
 
 
