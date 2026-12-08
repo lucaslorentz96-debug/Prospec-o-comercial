@@ -1,0 +1,162 @@
+"""Assinaturas para detectar adquirentes/gateways de pagamento e plataformas de e-commerce.
+
+Cada assinatura tem um nível de evidência:
+  - "forte": integração técnica (script, plugin, domínio de API) — quase certeza de uso.
+  - "media": selo/imagem/alt de bandeira no rodapé ou página de pagamento.
+  - "fraca": menção em texto perto de palavras como "pagamento" / "pague".
+"""
+import re
+
+# ---------------------------------------------------------------------------
+# Gateways / adquirentes
+# Padrões "forte" são procurados no HTML bruto (scripts, links, nomes de plugin).
+# Padrões "media" são procurados em atributos de imagem (src, alt, title, class).
+# ---------------------------------------------------------------------------
+GATEWAYS = {
+    "Rede": {
+        # Só tokens técnicos inequívocos (domínio da API, plugins, gateway maxiPago da Rede).
+        "forte": [
+            r"userede\.com\.br",
+            r"api\.userede",
+            r"woo-rede",
+            r"integration-rede",
+            r"integracao-erede",
+            r"rede-woocommerce",
+            r"wc[_-]rede",
+            r"rede[_-](?:credit|debit)[_-]?(?:card|gateway)",
+            r"maxipago",
+        ],
+        # Em selos/imagens (src, alt, title, class) dentro de contexto de pagamento:
+        # rede.png, bandeira-rede.svg, alt="Rede", e-rede, redecard — mas não "redes", "telefone-e-rede".
+        # o token precisa terminar ali (rede.png, logo-rede.svg, alt="Rede") ou seguir com logo/ícone/itaú;
+        # "rede-bahia", "rede-tv" etc. não contam.
+        "media": [r"(?<![a-z])(?:e-?rede|redecard|rede)(?=$|[\s._0-9]|-(?:logo|icon|icone|pagamento|itau|card|cartao|credito|bandeira)\b)"],
+        "texto": [r"\b(?:e\.Rede|e-Rede|eRede|Redecard|Itaú Rede|Rede Itaú)\b", r"(?<![A-Za-zÀ-ú.-])Rede(?![A-Za-zÀ-ú])"],
+    },
+    "Cielo": {
+        "forte": [r"cielo\.com\.br", r"cieloecommerce", r"braspag\.com\.br"],
+        "media": [r"(?<![a-z])cielo(?![a-z])"],
+        "texto": [r"\bCielo\b"],
+    },
+    "Getnet": {
+        "forte": [r"getnet\.com\.br", r"globalgetnet"],
+        "media": [r"(?<![a-z])getnet(?![a-z])"],
+        "texto": [r"\bGetnet\b"],
+    },
+    "Stone": {
+        "forte": [r"stone\.com\.br", r"stone\.co\b"],
+        "media": [r"(?<![a-z])stone[_-]?(?:pagamentos|logo|pay)?(?![a-z])"],
+        "texto": [r"\bStone Pagamentos\b"],
+    },
+    "Pagar.me": {
+        "forte": [r"pagar\.me", r"pagarme"],
+        "media": [r"(?<![a-z])pagar[\.-]?me(?![a-z])"],
+        "texto": [r"\bPagar\.me\b"],
+    },
+    "PagSeguro/PagBank": {
+        "forte": [r"pagseguro\.uol\.com\.br", r"pagseguro\.com", r"pagbank\.com\.br", r"stc\.pagseguro"],
+        "media": [r"(?<![a-z])(?:pagseguro|pagbank)(?![a-z])"],
+        "texto": [r"\b(?:PagSeguro|PagBank)\b"],
+    },
+    "Mercado Pago": {
+        "forte": [r"mercadopago\.com", r"sdk\.mercadopago", r"mercadopago\.js"],
+        "media": [r"(?<![a-z])mercado[_-]?pago(?![a-z])"],
+        "texto": [r"\bMercado ?Pago\b"],
+    },
+    "Adyen": {"forte": [r"adyen\.com", r"adyen"], "media": [r"(?<![a-z])adyen(?![a-z])"], "texto": [r"\bAdyen\b"]},
+    "EBANX": {"forte": [r"ebanx\.com", r"ebanx"], "media": [r"(?<![a-z])ebanx(?![a-z])"], "texto": [r"\bEBANX\b"]},
+    "PayPal": {"forte": [r"paypal\.com/sdk", r"paypalobjects\.com"], "media": [r"(?<![a-z])paypal(?![a-z])"], "texto": [r"\bPayPal\b"]},
+    "Asaas": {"forte": [r"asaas\.com"], "media": [r"(?<![a-z])asaas(?![a-z])"], "texto": [r"\bAsaas\b"]},
+    "Iugu": {"forte": [r"iugu\.com", r"js\.iugu"], "media": [r"(?<![a-z])iugu(?![a-z])"], "texto": [r"\bIugu\b"]},
+    "Vindi/Yapay": {"forte": [r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
+    "Appmax": {"forte": [r"appmax\.com\.br"], "media": [r"(?<![a-z])appmax(?![a-z])"], "texto": [r"\bAppmax\b"]},
+    "PagHiper": {"forte": [r"paghiper\.com"], "media": [r"(?<![a-z])paghiper(?![a-z])"], "texto": [r"\bPagHiper\b"]},
+    "Safrapay": {"forte": [r"safrapay"], "media": [r"(?<![a-z])safrapay(?![a-z])"], "texto": [r"\bSafrapay\b"]},
+    "Zoop": {"forte": [r"zoop\.ws", r"zoop\.com\.br"], "media": [], "texto": []},
+    "Moip/Wirecard": {"forte": [r"moip\.com\.br", r"wirecard"], "media": [r"(?<![a-z])(?:moip|wirecard)(?![a-z])"], "texto": [r"\b(?:Moip|Wirecard)\b"]},
+    "Pagaleve (Pix parcelado)": {"forte": [r"pagaleve"], "media": [r"(?<![a-z])pagaleve(?![a-z])"], "texto": [r"\bPagaleve\b"]},
+    "Koin": {"forte": [r"koin\.com\.br"], "media": [], "texto": []},
+}
+
+# Namespaces da API REST do WordPress (/wp-json/) registrados por plugins de pagamento.
+# Lojas WooCommerce expõem essa lista publicamente — é evidência forte de qual gateway está instalado.
+WP_NAMESPACES = {
+    "Rede": r"(?:^|[/_-])(?:woo)?rede(?:pro|integration|-?itau)?(?:[/_-]|$)|erede|maxipago",
+    "Cielo": r"cielo|braspag",
+    "Getnet": r"getnet",
+    "Stone": r"(?:^|[/_-])stone(?:[/_-]|$)",
+    "Pagar.me": r"pagarme|pagar-me",
+    "PagSeguro/PagBank": r"pagseguro|pagbank",
+    "Mercado Pago": r"mercadopago|mercado-pago",
+    "PayPal": r"ppcp|paypal",
+    "Asaas": r"asaas",
+    "Iugu": r"iugu",
+    "Vindi/Yapay": r"vindi|yapay",
+    "Appmax": r"appmax",
+    "PagHiper": r"paghiper",
+    "EBANX": r"ebanx",
+    "Adyen": r"adyen",
+    "Safrapay": r"safrapay",
+    "Pagaleve (Pix parcelado)": r"pagaleve",
+}
+
+# Contextos que tornam um match de "rede" falso positivo.
+REDE_FALSE_POSITIVE = re.compile(
+    r"rede[s]?[\s_-]*(?:sociai?s|social)|nossa[s]? rede|rede de (?:lojas|parceiros|revend|distrib|farm|supermerc|assist)|"
+    r"rede[\s_-]*(?:wifi|wi-fi|lan|ethernet|el[eé]trica|de pesca|de dormir|de prote)|cabo[s]? de rede|"
+    r"placa de rede|redeneural|lojasrede|redeloja|"
+    r"linkedin|instagram|facebook|twitter|youtube|tiktok|whatsapp|pinterest|telegram|share|compartilh|enviar|"
+    r"rede[\s_-]?(?:globo|bahia|tv|record|vida|minas|amaz[oô]nica|sul|bandeirantes|clube|gazeta|massa|anhanguera)|"
+    r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede",
+    re.I,
+)
+
+# ---------------------------------------------------------------------------
+# Plataformas de e-commerce
+# ---------------------------------------------------------------------------
+PLATFORMS = {
+    "Wbuy": [r"sistemawbuy", r"wbuy\.com\.br", r"wbuy-store"],
+    "Tray": [r"tcdn\.com\.br", r"tray\.com\.br", r"traycorp", r"commercesuite\.com\.br"],
+    "Nuvemshop": [r"nuvemshop", r"tiendanube", r"mitiendanube"],
+    "VTEX": [r"vtexassets\.com", r"vteximg\.com\.br", r"vtexcommercestable", r"\.vtex\.com"],
+    "Shopify": [r"cdn\.shopify\.com", r"shopify\.theme", r"myshopify\.com"],
+    "WooCommerce": [r"woocommerce", r"wc-ajax"],
+    "Loja Integrada": [r"awsli\.com\.br", r"lojaintegrada"],
+    "Magazord": [r"magazord"],
+    "Bagy": [r"bagy\.com\.br", r"cdn\.bagy"],
+    "Yampi": [r"yampi"],
+    "iSET": [r"iset\.com\.br", r"cdn\.iset"],
+    "Webstore": [r"webstore\.net\.br"],
+    "Fastcommerce": [r"fastcommerce"],
+    "Irroba": [r"irroba"],
+    "Dooca": [r"dooca"],
+    "Xtech Commerce": [r"xtechcommerce"],
+    "Linx Commerce": [r"linximpulse", r"linxcommerce", r"chaordic"],
+    "Magento/Adobe": [r"mage/cookies", r"magento", r"requirejs-config"],
+    "OpenCart": [r"route=common/home", r"catalog/view/theme"],
+    "PrestaShop": [r"prestashop"],
+    "Wix": [r"wixstatic\.com", r"wix\.com"],
+    "Loja Virtual (lojavirtual.com.br)": [r"lojavirtual\.com\.br"],
+    "Oruc": [r"oruc\.com\.br"],
+}
+
+# Bloqueios anti-bot: o scraper NÃO tenta contornar; apenas marca o site.
+ANTIBOT = re.compile(
+    r"cf-turnstile|challenges\.cloudflare\.com|cf-browser-verification|__cf_chl_|"
+    r"<title>\s*just a moment|attention required! \| cloudflare|wbuy-store-check|"
+    r"_incapsula_resource|px-captcha|g-recaptcha[^>]+data-size=\"invisible\"[^>]*challenge",
+    re.I,
+)
+
+# Páginas internas que costumam listar formas de pagamento.
+PAYMENT_PAGE_HINTS = re.compile(
+    r"pagamento|pagar|como-comprar|como_comprar|comocomprar|seguranca|segurança|"
+    r"politica|política|duvidas|dúvidas|faq|ajuda|institucional",
+    re.I,
+)
+
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+CNPJ_RE = re.compile(r"\b\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}\b")
+PHONE_RE = re.compile(r"(?:\+?55\s?)?\(?\b[1-9]{2}\)?\s?(?:9\s?)?\d{4}[\s.-]?\d{4}\b")
+WHATSAPP_RE = re.compile(r"(?:wa\.me/|api\.whatsapp\.com/send\?phone=|whatsapp\.com/send\?phone=)(\+?\d{10,14})", re.I)
+INSTAGRAM_RE = re.compile(r"instagram\.com/([A-Za-z0-9_.]{2,30})", re.I)

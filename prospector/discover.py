@@ -1,0 +1,265 @@
+"""Descoberta de domínios candidatos (por nicho ou em massa) para a varredura.
+
+Fontes:
+  crux     — (RECOMENDADA) CrUX Top Lists: até 1 milhão de sites mais acessados por usuários do Chrome
+             em um país (padrão: Brasil), filtrados por palavras do nicho no domínio. Grátis, sem chave,
+             inclui lojas pequenas. Fonte: github.com/zakird/crux-top-lists
+  tranco   — lista pública Tranco (top 1M de domínios), filtrada por sufixo (.com.br) e,
+             opcionalmente, por palavras do nicho no próprio domínio. Grátis, sem chave.
+  busca    — busca na web por consultas do nicho ("loja de suplementos", "comprar whey online"…),
+             via API de buscador. Configure UMA destas variáveis de ambiente:
+               BRAVE_API_KEY          (Brave Search API — tem plano gratuito)
+               SERPAPI_KEY            (SerpAPI — resultados do Google)
+               GOOGLE_API_KEY + GOOGLE_CSE_ID  (Google Programmable Search)
+  urlscan  — páginas que carregaram um domínio (ex.: assets da plataforma). Use URLSCAN_API_KEY.
+
+Exemplos:
+    python -m prospector.discover crux --nicho suplementos -o suplementos.txt
+    python -m prospector.discover crux --nicho "pet,racao,petshop" -o pet.txt
+    python -m prospector.discover tranco --nicho suplementos -o suplementos.txt
+    python -m prospector.discover busca --nicho suplementos --cidades -o suplementos_busca.txt
+    python -m prospector.discover busca --consulta "loja de whey protein" --consulta "comprar creatina online"
+    python -m prospector.discover urlscan "domain:assets.sistemawbuy.com.br" -o wbuy.txt
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import re
+import sys
+import time
+import zipfile
+from urllib.parse import urlparse
+
+import requests
+
+from .nichos import NICHOS, NichoMatcher
+
+TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
+CRUX_URL = "https://raw.githubusercontent.com/zakird/crux-top-lists/main/data/country/{pais}/{mes}.csv.gz"
+SUFIXOS = re.compile(r"\.(com\.br|net\.br|ind\.br|com|store|shop|net|online|site)$")
+SUBDOMINIOS_OK = {"", "www", "loja", "shop", "store", "lojavirtual"}
+NAO_LOJA_NOME = re.compile(r"porn|sex|xxx|fandom|software|cursos?\b|faculdade|clinica|clínica|vagas", re.I)
+
+# Domínios que aparecem em buscas mas não são lojas independentes (marketplaces, blogs, redes sociais…)
+NAO_LOJAS = re.compile(
+    r"(^|\.)(mercadolivre|mercadolibre|amazon|shopee|magazineluiza|magalu|americanas|submarino|shoptime|casasbahia|"
+    r"pontofrio|extra|carrefour|aliexpress|shein|olx|enjoei|netshoes|centauro|dafiti|kabum|google|youtube|facebook|"
+    r"instagram|tiktok|linkedin|twitter|x|pinterest|reddit|wikipedia|reclameaqui|jusbrasil|globo|uol|terra|ig|"
+    r"estadao|folha|abril|shopify|nuvemshop|tray|lojaintegrada|wix|wordpress|blogspot|medium|zoom|buscape|"
+    r"jacotei|bondfaro|promobit|pelando|cuponomia|meliuz|tudocelular|tecmundo|canaltech|gov|jivochat|loggi|"
+    r"ecommercenapratica|sebrae|yampi|bling|hostgator|locaweb)\.",
+    re.I,
+)
+
+CIDADES = [
+    "São Paulo", "Rio de Janeiro", "Belo Horizonte", "Curitiba", "Porto Alegre", "Salvador", "Recife",
+    "Fortaleza", "Goiânia", "Brasília", "Campinas", "Florianópolis", "Manaus", "Belém", "Vitória",
+]
+MODELOS_CONSULTA = ["loja de {t} online", "comprar {t} online", "loja virtual {t}", "{t} atacado loja online"]
+
+
+def tranco(sufixo: str, limite: int | None, nicho: NichoMatcher | None) -> list[str]:
+    r = requests.get(TRANCO_URL, timeout=120)
+    r.raise_for_status()
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    out = []
+    for line in z.read(z.namelist()[0]).decode().split():
+        dom = line.split(",", 1)[1]
+        if not dom.endswith(sufixo):
+            continue
+        if nicho and not nicho.match_domain(dom):
+            continue
+        out.append(dom)
+        if limite and len(out) >= limite:
+            break
+    return out
+
+
+def _base(host: str) -> str | None:
+    """Domínio registrável de um host de loja (descarta subdomínios de sistema: app., admin., blog.…)."""
+    host = host.lower().split(":")[0]
+    m = SUFIXOS.search(host)
+    if not m:
+        return None
+    n = 3 if m.group(1).endswith(".br") else 2
+    labels = host.split(".")
+    if ".".join(labels[:-n]) not in SUBDOMINIOS_OK:
+        return None
+    return ".".join(labels[-n:])
+
+
+def crux(pais: str, mes: str | None, nicho: NichoMatcher | None, limite: int | None) -> list[str]:
+    import datetime
+    import gzip
+
+    meses = [mes] if mes else []
+    if not mes:
+        d = datetime.date.today().replace(day=1)
+        for _ in range(6):  # a lista sai com ~1-2 meses de atraso
+            d = (d - datetime.timedelta(days=1)).replace(day=1)
+            meses.append(d.strftime("%Y%m"))
+    for m in meses:
+        r = requests.get(CRUX_URL.format(pais=pais.lower(), mes=m), timeout=180)
+        if r.status_code == 200:
+            print(f"CrUX {pais.upper()} {m}", file=sys.stderr)
+            break
+    else:
+        raise SystemExit("Não encontrei a lista CrUX para os últimos meses; informe --mes AAAAMM.")
+    seen, out = set(), []
+    for line in gzip.decompress(r.content).decode().splitlines()[1:]:
+        origin = line.split(",")[0]
+        base = _base(urlparse(origin).netloc)
+        if not base or base in seen or NAO_LOJAS.search(base + ".") or NAO_LOJA_NOME.search(base):
+            continue
+        if nicho and not nicho.match_domain(base):
+            continue
+        seen.add(base)
+        out.append(base)
+        if limite and len(out) >= limite:
+            break
+    return out
+
+
+def _search_api(q: str, pagina: int) -> list[str]:
+    """Retorna URLs de resultados orgânicos para a consulta q (pagina 0, 1, 2…)."""
+    if os.environ.get("BRAVE_API_KEY"):
+        r = requests.get(
+            "https://api.search.brave.com/res/v1/web/search",
+            params={"q": q, "country": "BR", "search_lang": "pt-br", "count": 20, "offset": pagina},
+            headers={"X-Subscription-Token": os.environ["BRAVE_API_KEY"], "Accept": "application/json"},
+            timeout=30,
+        )
+        r.raise_for_status()
+        return [it["url"] for it in r.json().get("web", {}).get("results", [])]
+    if os.environ.get("SERPAPI_KEY"):
+        r = requests.get(
+            "https://serpapi.com/search.json",
+            params={"q": q, "gl": "br", "hl": "pt-br", "google_domain": "google.com.br", "num": 20,
+                    "start": pagina * 20, "api_key": os.environ["SERPAPI_KEY"]},
+            timeout=60,
+        )
+        r.raise_for_status()
+        return [it["link"] for it in r.json().get("organic_results", [])]
+    if os.environ.get("GOOGLE_API_KEY") and os.environ.get("GOOGLE_CSE_ID"):
+        r = requests.get(
+            "https://www.googleapis.com/customsearch/v1",
+            params={"q": q, "gl": "br", "lr": "lang_pt", "num": 10, "start": 1 + pagina * 10,
+                    "key": os.environ["GOOGLE_API_KEY"], "cx": os.environ["GOOGLE_CSE_ID"]},
+            timeout=30,
+        )
+        r.raise_for_status()
+        return [it["link"] for it in r.json().get("items", [])]
+    raise SystemExit("Defina BRAVE_API_KEY, SERPAPI_KEY ou GOOGLE_API_KEY+GOOGLE_CSE_ID para usar a fonte 'busca'.")
+
+
+def busca(consultas: list[str], paginas: int) -> list[str]:
+    seen, out = set(), []
+    for q in consultas:
+        for pg in range(paginas):
+            try:
+                urls = _search_api(q, pg)
+            except requests.RequestException as e:
+                print(f"  erro na consulta '{q}': {e}", file=sys.stderr)
+                break
+            novos = 0
+            for u in urls:
+                host = urlparse(u).netloc.lower().removeprefix("www.")
+                if host and host not in seen and not NAO_LOJAS.search(host + "."):
+                    seen.add(host)
+                    out.append(host)
+                    novos += 1
+            print(f"  '{q}' pág {pg + 1}: {novos} domínios novos", file=sys.stderr)
+            if not urls:
+                break
+            time.sleep(1)
+    return out
+
+
+def consultas_do_nicho(nome: str, com_cidades: bool) -> list[str]:
+    termos = NICHOS.get(nome, [t.strip() for t in nome.split(",")])
+    principais = termos[:6]
+    qs = [m.format(t=t) for t in principais for m in MODELOS_CONSULTA]
+    if com_cidades:
+        qs += [f"loja de {principais[0]} {c}" for c in CIDADES]
+    return qs
+
+
+def urlscan(query: str, paginas: int = 5) -> list[str]:
+    headers = {}
+    if os.environ.get("URLSCAN_API_KEY"):
+        headers["API-Key"] = os.environ["URLSCAN_API_KEY"]
+    seen, out, search_after = set(), [], None
+    for _ in range(paginas):
+        params = {"q": query, "size": 1000 if headers else 100}
+        if search_after:
+            params["search_after"] = search_after
+        r = requests.get("https://urlscan.io/api/v1/search/", params=params, headers=headers, timeout=60)
+        if r.status_code == 429:
+            print("urlscan: limite atingido; aguarde ou use URLSCAN_API_KEY", file=sys.stderr)
+            break
+        r.raise_for_status()
+        d = r.json()
+        res = d.get("results", [])
+        for it in res:
+            dom = (it.get("page") or {}).get("domain")
+            if dom and dom not in seen:
+                seen.add(dom)
+                out.append(dom)
+        if not d.get("has_more") or not res:
+            break
+        search_after = ",".join(str(x) for x in res[-1]["sort"])
+        time.sleep(2)
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="fonte", required=True)
+    c = sub.add_parser("crux", help="sites mais acessados no país (CrUX), filtrados por nicho")
+    c.add_argument("--nicho", help="nicho pré-definido ou palavras separadas por vírgula (filtra pelo domínio)")
+    c.add_argument("--pais", default="br")
+    c.add_argument("--mes", help="AAAAMM (padrão: mais recente disponível)")
+    c.add_argument("--limite", type=int)
+    t = sub.add_parser("tranco", help="lista Tranco filtrada por sufixo e nicho")
+    t.add_argument("--sufixo", default=".com.br")
+    t.add_argument("--nicho", help="nicho pré-definido ou palavras separadas por vírgula (filtra pelo domínio)")
+    t.add_argument("--limite", type=int)
+    b = sub.add_parser("busca", help="busca na web via API (Brave/SerpAPI/Google)")
+    b.add_argument("--nicho", help=f"gera consultas automáticas; pré-definidos: {', '.join(NICHOS)}")
+    b.add_argument("--consulta", action="append", default=[], help="consulta livre (pode repetir)")
+    b.add_argument("--cidades", action="store_true", help="acrescenta consultas por capital/cidade grande")
+    b.add_argument("--paginas", type=int, default=2)
+    u = sub.add_parser("urlscan")
+    u.add_argument("query")
+    u.add_argument("--paginas", type=int, default=5)
+    for p in (c, t, b, u):
+        p.add_argument("-o", "--saida", default="-")
+    a = ap.parse_args(argv)
+
+    if a.fonte == "crux":
+        doms = crux(a.pais, a.mes, NichoMatcher.from_arg(a.nicho) if a.nicho else None, a.limite)
+    elif a.fonte == "tranco":
+        doms = tranco(a.sufixo, a.limite, NichoMatcher.from_arg(a.nicho) if a.nicho else None)
+    elif a.fonte == "busca":
+        qs = list(a.consulta)
+        if a.nicho:
+            qs += consultas_do_nicho(a.nicho, a.cidades)
+        if not qs:
+            ap.error("informe --nicho e/ou --consulta")
+        doms = busca(qs, a.paginas)
+    else:
+        doms = urlscan(a.query, a.paginas)
+
+    text = "\n".join(doms) + "\n"
+    if a.saida == "-":
+        sys.stdout.write(text)
+    else:
+        with open(a.saida, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"{len(doms)} domínios salvos em {a.saida}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
