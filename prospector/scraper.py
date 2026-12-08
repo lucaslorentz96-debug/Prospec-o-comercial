@@ -41,16 +41,18 @@ MAX_EXTRA_PAGES = 3
 DELAY_SAME_SITE = 1.0
 MAX_BYTES = 2_500_000
 
-PAY_CONTEXT = re.compile(
-    r"footer|rodape|rodapé|pagamento|payment|bandeira|band-|flags?\b|flag-|selos?\b|selo-|cart[aã]o|"
-    r"checkout|gateway|parcelamento|meios?-de-pag|formas?[-_ ]de[-_ ]pag|forma[-_]pag|seguran[cç]a",
+PAY_CONTEXT_STRICT = re.compile(
+    r"pagamento|payment|bandeira|band-|flags?\b|flag-|selos?\b|selo-|cart[aã]o|checkout|gateway|"
+    r"parcelamento|meios?-de-pag|formas?[-_ ]de[-_ ]pag|forma[-_]pag|seguran[cç]a",
     re.I,
 )
+PAY_CONTEXT = re.compile(PAY_CONTEXT_STRICT.pattern + r"|footer|rodape|rodapé", re.I)
 ECOMMERCE_HINTS = re.compile(
     r"add[-_]?to[-_]?cart|adicionar ao carrinho|comprar agora|/carrinho|/checkout|minicart|mini-cart|"
     r"product-item|produto-item|vitrine|showcase|\"@type\"\s*:\s*\"product\"|og:type\" content=\"product",
     re.I,
 )
+PRODUCT_URL = re.compile(r"/produtos?/[^/]+|/products?/[^/]+|/p/[^/]+|-p\d+(?:\.html)?$|/\d+-[a-z0-9-]+\.html$|/[a-z0-9-]+-\d{3,}/?$", re.I)
 TEXT_PAY_WINDOW = re.compile(r"pagamento|pague|parcel|cart[aã]o|cart[õo]es|adquirente|processad|cr[eé]dito|d[eé]bito", re.I)
 
 
@@ -141,7 +143,7 @@ def _short(v: str, words: int = 4) -> str:
 
 
 def _img_contexts(soup: BeautifulSoup):
-    """Yield (tokens_da_imagem, tem_contexto_de_pagamento).
+    """Yield (tokens_da_imagem, contexto_de_pagamento_amplo, contexto_de_pagamento_estrito).
 
     tokens = nome do arquivo (sem caminho/query) + alt/title/aria-label curtos + classes.
     Assim "rede" só conta como selo se for o nome do arquivo/ícone, não uma frase descritiva.
@@ -179,7 +181,7 @@ def _img_contexts(soup: BeautifulSoup):
             if node.name == "footer":
                 anc.append("footer")
         ctx = own + " " + " ".join(anc).lower()
-        yield own, bool(PAY_CONTEXT.search(ctx))
+        yield own, bool(PAY_CONTEXT.search(ctx)), bool(PAY_CONTEXT_STRICT.search(ctx))
 
 
 def _add(res: Result, field_name: str, values, limit: int = 5):
@@ -212,13 +214,14 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
                 break
 
     # Gateways — nível médio (selos/imagens em contexto de pagamento)
-    for own, pay_ctx in _img_contexts(soup):
+    for own, pay_ctx, strict_ctx in _img_contexts(soup):
         if not pay_ctx:
             continue
         for gw, sig in S.GATEWAYS.items():
             for pat in sig["media"]:
                 if re.search(pat, own):
-                    if gw == "Rede" and S.REDE_FALSE_POSITIVE.search(own):
+                    # "rede" é palavra comum (redes sociais): exige contexto explícito de pagamento
+                    if gw == "Rede" and (not strict_ctx or S.REDE_FALSE_POSITIVE.search(own)):
                         continue
                     res._gw.setdefault(gw, []).append(("media", f"selo/imagem '{own[:90]}' @ {page_url}"))
                     break
@@ -278,7 +281,15 @@ def _payment_links(soup: BeautifulSoup, base_url: str) -> list[str]:
                     out.insert(0, clean)
                 else:
                     out.append(clean)
-    return out[:MAX_EXTRA_PAGES]
+    out = out[:MAX_EXTRA_PAGES]
+    # + uma página de produto: widgets de parcelamento costumam revelar o gateway
+    for a in soup.find_all("a", href=True):
+        href = urljoin(base_url, a["href"]).split("#")[0]
+        p = urlparse(href)
+        if p.netloc == host and PRODUCT_URL.search(p.path) and href not in out:
+            out.append(href)
+            break
+    return out
 
 
 def _check_wp_json(f: Fetcher, page_url: str, res: Result):

@@ -1,58 +1,89 @@
-# Prospecção comercial — lojas que usam a Rede (e outras adquirentes)
+# Prospecção comercial — lojas por nicho e por gateway de pagamento
 
-Ferramenta para encontrar lojas virtuais e identificar **qual adquirente/gateway de pagamento** elas usam
-(Rede, Cielo, Getnet, Stone, Pagar.me, PagSeguro, Mercado Pago…), em **qual plataforma** rodam
-(Wbuy, Tray, VTEX, Nuvemshop, WooCommerce, Loja Integrada…) e os **contatos públicos** (e-mail, telefone,
-WhatsApp, Instagram, CNPJ). Serve para vender serviços para lojistas: antifraude, outra adquirente, ERP, logística etc.
+Ferramenta para **achar lojas virtuais de qualquer nicho** (suplementos, pet, moda, cosméticos…) e identificar
+**qual adquirente/gateway de pagamento** elas usam (Rede, Cielo, Getnet, Stone, Pagar.me, PagSeguro, Mercado Pago,
+Nuvem Pago, Vindi…), em **qual plataforma** rodam (Wbuy, Tray, VTEX, Nuvemshop, Shopify, WooCommerce…) e os
+**contatos públicos** (e-mail, telefone, WhatsApp, Instagram, CNPJ).
+
+Serve para vender serviços para lojistas: antifraude, outra adquirente, ERP, logística etc.
 
 ## Instalação
 
 ```bash
-pip install requests beautifulsoup4 lxml openpyxl
+pip install -r requirements.txt
 ```
 
-## Uso
+## Uso rápido (exemplo: suplementos que usam a Rede)
 
-1. **Gere uma lista de domínios candidatos** (um por linha) — ou use a sua própria lista (CRM, planilha, etc.):
+1. **Descobrir lojas do nicho** — a fonte `crux` usa a lista pública dos ~1 milhão de sites mais acessados no Brasil
+   (Chrome UX Report) e filtra pelo nome do domínio. Grátis e sem chave:
 
 ```bash
-python -m prospector.discover tranco --sufixo .com.br -o candidatos.txt
+python -m prospector.discover crux --nicho suplementos -o suplementos.txt
+```
+
+2. **Varrer as lojas**:
+
+```bash
+python -m prospector.scraper suplementos.txt --nicho suplementos --alvo Rede -o resultados/suplementos
+```
+
+Saída: `resultados/suplementos.csv`, `.xlsx` (verde = usa o gateway-alvo, amarelo = provável) e `.json`.
+A coluna `gateways` mostra **todos** os gateways detectados, não só o alvo.
+
+### Outros nichos e gateways
+
+Nichos prontos (em `prospector/nichos.py`): `suplementos`, `cosmeticos`, `moda`, `calcados`, `pet`, `eletronicos`,
+`casa`, `autopecas`, `farmacia`, `bebidas`, `esportes`, `infantil`, `joias`, `materiais_construcao`,
+`atacado_distribuidora`. Ou use palavras livres:
+
+```bash
+python -m prospector.discover crux --nicho "racao,petshop,aquario" -o pet.txt
 ```
 
 ```bash
-URLSCAN_API_KEY=sua_chave python -m prospector.discover urlscan "domain:assets.sistemawbuy.com.br" -o wbuy.txt
+python -m prospector.scraper pet.txt --nicho "racao,petshop,aquario" --alvo Cielo --so-alvo -o resultados/pet_cielo
 ```
 
-2. **Varra os sites**:
+`--alvo` aceita qualquer gateway de `prospector/signatures.py` (Rede, Cielo, Getnet, Stone, Pagar.me,
+PagSeguro/PagBank, Mercado Pago, Nuvem Pago, Vindi/Yapay, Appmax…).
 
-```bash
-python -m prospector.scraper candidatos.txt --so-lojas -w 16 -o resultados/prospeccao
-```
+### Outras fontes de descoberta
 
-Saída: `resultados/prospeccao.csv`, `.xlsx` (linhas verdes = Rede confirmada, amarelas = provável) e `.json`.
+| Fonte | Comando | Observação |
+|---|---|---|
+| CrUX (recomendada) | `discover crux --nicho X` | sites acessados no Brasil; pega lojas pequenas |
+| Tranco | `discover tranco --nicho X` | top 1M mundial; poucos sites .com.br |
+| Buscador | `discover busca --nicho X --cidades` | precisa `BRAVE_API_KEY`, `SERPAPI_KEY` ou `GOOGLE_API_KEY`+`GOOGLE_CSE_ID` |
+| urlscan.io | `discover urlscan "domain:assets.sistemawbuy.com.br"` | lojas de uma plataforma; use `URLSCAN_API_KEY` |
+| Sua lista | qualquer `.txt` com um domínio por linha | CRM, planilha, lista de feira etc. |
 
-Opções úteis: `--so-rede` (só exporta quem tem Rede), `--so-lojas` (não aprofunda sites que não parecem loja),
-`--timeout 12`, `-w` (paralelismo).
+### Opções do scraper
 
-## Como a Rede é detectada
+`--alvo GATEWAY` · `--nicho NICHO` · `--so-lojas` (só aprofunda o que parece loja) · `--so-alvo` (exporta só quem usa
+o alvo) · `--so-nicho` · `-w 16` (processos paralelos) · `--timeout 12`.
+
+## Como a detecção funciona
+
+Por site: página inicial + até 3 páginas de pagamento/institucionais + 1 página de produto + `/wp-json/` (WordPress).
 
 | Nível | O que conta | Resultado |
 |---|---|---|
-| forte | domínio/API `userede.com.br`, plugins `woo-rede` / `integration-rede` / `integracao-erede`, gateway **maxiPago** (da Rede) | `usa_rede = sim` |
-| média | selo/imagem com `rede`, `e-rede`, `redecard` no `src`/`alt`/`title` dentro de rodapé ou área de pagamento | `usa_rede = sim` |
-| fraca | a palavra "Rede"/"e.Rede" no texto perto de "pagamento", "cartão", "parcelamento" | `usa_rede = provavel` |
+| forte | domínio de API (`userede.com.br`), plugins (`woo-rede`, namespaces `redeIntegration`/`woorede` no `/wp-json/`), gateway **maxiPago** (da Rede), scripts do gateway | `usa_alvo = sim` |
+| média | selo/imagem do gateway (nome do arquivo, `alt` curto ou classe) em área de pagamento | `usa_alvo = sim` |
+| fraca | nome do gateway no texto perto de "pagamento", "cartão", "parcelamento" | `usa_alvo = provavel` |
 
-Falsos positivos comuns ("redes sociais", "cabo de rede", "Rede de lojas", ícones de Instagram/LinkedIn…) são filtrados
-em `prospector/signatures.py`, onde também dá para acrescentar novas adquirentes e plataformas.
+Falsos positivos comuns ("redes sociais", "cabo de rede", "Rede de lojas", "Rede Bahia", ícones de compartilhar…)
+são filtrados em `prospector/signatures.py`, onde também dá para acrescentar gateways e plataformas.
 
-**Limitação importante:** muitas lojas só mostram a adquirente no checkout (ex.: VTEX, Wbuy). Se o storefront não
-exibe selo nem carrega script da Rede, o scraper não tem como saber — nesses casos a coluna `plataforma` ajuda a
-priorizar (Wbuy, Tray, iSET, Webstore e Fastcommerce têm integração nativa com a e.Rede).
+**Limitação:** muitas lojas só mostram a adquirente dentro do checkout (com carrinho e login). Se o site não exibe
+selo, não carrega script e não expõe plugin, o scraper não tem como saber — a coluna `plataforma` ajuda a priorizar
+(ex.: Wbuy, Tray, iSET, Webstore e Fastcommerce têm integração nativa com a e.Rede).
 
 ## Boas práticas embutidas
 
-- Respeita `robots.txt`, lê no máximo 4 páginas por site e espera entre requisições ao mesmo site.
+- Respeita `robots.txt`, lê poucas páginas por site e espera entre requisições ao mesmo site.
 - **Não contorna** proteções anti-bot (Cloudflare Turnstile, captchas): o site fica marcado `bloqueado_antibot`.
-  Rodar a partir de uma conexão comum (não de datacenter) costuma reduzir esses bloqueios.
-- Coleta só dados públicos de empresas (e-mail/telefone de contato, CNPJ). Para a abordagem comercial, siga a LGPD
-  (base legal de legítimo interesse, opção de descadastro) e as regras anti-spam.
+  Rodar de uma conexão comum (não de datacenter) costuma reduzir esses bloqueios.
+- Coleta só dados públicos de empresas. Para a abordagem comercial, siga a LGPD (legítimo interesse,
+  opção de descadastro) e as regras anti-spam.
