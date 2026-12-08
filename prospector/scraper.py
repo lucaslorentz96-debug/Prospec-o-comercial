@@ -261,6 +261,12 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
         t.decompose()
     text = re.sub(r"\s+", " ", soup.get_text(" "))
     for gw, sig in S.GATEWAYS.items():
+        for pat in sig.get("texto_forte", []):
+            m = re.search(pat, text, re.I)
+            if m:
+                win = text[max(0, m.start() - 80): m.end() + 80]
+                res._gw.setdefault(gw, []).append(("media", f"texto '…{win.strip()[:140]}…' @ {page_url}"))
+                break
         for pat in sig["texto"]:
             for m in re.finditer(pat, text):
                 win = text[max(0, m.start() - 120): m.end() + 120]
