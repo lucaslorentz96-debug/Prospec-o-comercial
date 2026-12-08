@@ -90,9 +90,11 @@ def normalize(site: str) -> str:
 
 
 class Fetcher:
-    def __init__(self, timeout: int = TIMEOUT):
+    def __init__(self, timeout: int = TIMEOUT, proxy: str | None = None):
         self.timeout = timeout
         self.s = requests.Session()
+        if proxy:  # proxy próprio do usuário (http://usuario:senha@host:porta ou socks5://…)
+            self.s.proxies.update({"http": proxy, "https": proxy})
         self.s.headers.update({"User-Agent": UA, "Accept-Language": "pt-BR,pt;q=0.9"})
         self.robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
 
@@ -182,6 +184,22 @@ def _img_contexts(soup: BeautifulSoup):
                 anc.append("footer")
         ctx = own + " " + " ".join(anc).lower()
         yield own, bool(PAY_CONTEXT.search(ctx)), bool(PAY_CONTEXT_STRICT.search(ctx))
+
+
+def platform_from_dns(session: requests.Session, host: str) -> list[str]:
+    """Consulta o CNAME (DNS-over-HTTPS do Google) do domínio e do www. e mapeia para a plataforma."""
+    host = host.removeprefix("www.")
+    found = []
+    for name in ("www." + host, host):
+        try:
+            r = session.get("https://dns.google/resolve", params={"name": name, "type": "CNAME"}, timeout=8)
+            answers = " ".join(a.get("data", "") for a in r.json().get("Answer", []))
+        except (requests.RequestException, ValueError):
+            continue
+        found += [p for p, pat in S.CNAME_PLATFORMS.items() if re.search(pat, answers, re.I)]
+        if found:
+            break
+    return sorted(set(found))
 
 
 def _add(res: Result, field_name: str, values, limit: int = 5):
@@ -323,8 +341,8 @@ def classify(res: Result, alvo: str):
 
 
 def scan_site(site: str, alvo: str = "Rede", so_lojas: bool = False, nicho: NichoMatcher | None = None,
-              timeout: int = TIMEOUT) -> Result:
-    f = Fetcher(timeout)
+              timeout: int = TIMEOUT, proxy: str | None = None) -> Result:
+    f = Fetcher(timeout, proxy)
     try:
         return _scan_site(f, site, alvo, so_lojas, nicho)
     finally:
@@ -347,6 +365,7 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
             return res
         except requests.RequestException as e:
             res.status = f"erro: {type(e).__name__}"
+    _add(res, "plataforma", platform_from_dns(f.s, urlparse(url).netloc), limit=10)
     if r is None:
         return res
     res.url_final = r.url
@@ -457,6 +476,7 @@ def main(argv=None):
     ap.add_argument("--so-alvo", action="store_true", help="na saída, manter só quem usa o gateway-alvo (sim/provavel)")
     ap.add_argument("--so-nicho", action="store_true", help="na saída, manter só sites do nicho")
     ap.add_argument("--timeout", type=int, default=TIMEOUT)
+    ap.add_argument("--proxy", help="proxy próprio, ex.: http://usuario:senha@host:porta (também lê HTTPS_PROXY)")
     a = ap.parse_args(argv)
     if a.alvo not in S.GATEWAYS:
         ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)}")
@@ -466,7 +486,7 @@ def main(argv=None):
     print(f"Verificando {len(uniq)} sites (alvo: {a.alvo}{', nicho: ' + a.nicho if a.nicho else ''})…", file=sys.stderr)
     results = []
     with ProcessPoolExecutor(max_workers=a.workers) as ex:
-        futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, a.timeout): s for s in uniq}
+        futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, a.timeout, a.proxy): s for s in uniq}
         for i, fut in enumerate(as_completed(futs), 1):
             try:
                 r = fut.result()

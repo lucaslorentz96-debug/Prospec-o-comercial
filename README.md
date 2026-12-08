@@ -61,7 +61,12 @@ PagSeguro/PagBank, Mercado Pago, Nuvem Pago, Vindi/Yapay, Appmax…).
 ### Opções do scraper
 
 `--alvo GATEWAY` · `--nicho NICHO` · `--so-lojas` (só aprofunda o que parece loja) · `--so-alvo` (exporta só quem usa
-o alvo) · `--so-nicho` · `-w 16` (processos paralelos) · `--timeout 12`.
+o alvo) · `--so-nicho` · `-w 16` (processos paralelos) · `--timeout 12` · `--proxy http://usuario:senha@host:porta`
+(proxy próprio/contratado; a variável `HTTPS_PROXY` também funciona).
+
+> Evite proxies gratuitos/públicos: costumam registrar ou alterar o tráfego e muitos são máquinas abertas sem
+> autorização do dono. A ferramenta não faz rotação de IP para driblar bloqueios — sites com desafio anti-bot ficam
+> marcados como `bloqueado_antibot` para você checar manualmente.
 
 ## Como a detecção funciona
 

@@ -107,7 +107,8 @@ WP_NAMESPACES = {
 REDE_FALSE_POSITIVE = re.compile(
     r"rede[s]?[\s_-]*(?:sociai?s|social)|nossa[s]? rede|rede de (?:lojas|parceiros|revend|distrib|farm|supermerc|assist)|"
     r"rede[\s_-]*(?:wifi|wi-fi|lan|ethernet|el[eé]trica|de pesca|de dormir|de prote)|cabo[s]? de rede|"
-    r"placa de rede|redeneural|lojasrede|redeloja|"
+    r"placa de rede|redeneural|lojasrede|redeloja|switch(?:es|s)? de rede|adaptador(?:es)? de rede|"
+    r"roteador|repetidor|rede (?:wireless|sem fio|mesh|lan|ethernet)|conector(?:es)? de rede|rack|patch|"
     r"linkedin|instagram|facebook|twitter|youtube|tiktok|whatsapp|pinterest|telegram|share|compartilh|enviar|"
     r"rede[\s_-]?(?:globo|bahia|tv|record|vida|minas|amaz[oô]nica|sul|bandeirantes|clube|gazeta|massa|anhanguera)|"
     r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede",
@@ -141,6 +142,26 @@ PLATFORMS = {
     "Wix": [r"wixstatic\.com", r"wix\.com"],
     "Loja Virtual (lojavirtual.com.br)": [r"lojavirtual\.com\.br"],
     "Oruc": [r"oruc\.com\.br"],
+}
+
+# Plataforma pelo DNS (CNAME do domínio da loja) — funciona até quando o site bloqueia bots.
+CNAME_PLATFORMS = {
+    "Wbuy": r"sistemawbuy\.com\.br",
+    "Nuvemshop": r"lojavirtualnuvem\.com\.br|tiendanube|nuvemshop",
+    "VTEX": r"vtex\.com|vtexcommercestable",
+    "Tray": r"tcdn\.com\.br|tray\.com\.br|commercesuite",
+    "Shopify": r"myshopify\.com|shops\.myshopify",
+    "Loja Integrada": r"lojaintegrada|awsli",
+    "Wix": r"wixdns\.net",
+    "Dooca": r"dooca\.store",
+    "Bagy": r"bagy\.com\.br",
+    "Magazord": r"magazord",
+    "iSET": r"iset\.com\.br",
+    "Webstore": r"webstore\.net\.br",
+    "Fastcommerce": r"fastcommerce",
+    "Irroba": r"irroba",
+    "Yampi": r"yampi",
+    "Agile E-commerce": r"agileecommerce",
 }
 
 # Bloqueios anti-bot: o scraper NÃO tenta contornar; apenas marca o site.
