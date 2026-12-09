@@ -192,6 +192,15 @@ def _texto(r: requests.Response) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _e_xml(r: requests.Response, html: str) -> bool:
+    """O endereço respondeu um arquivo XML (feed, sitemap, listagem ou erro de CDN), não uma página."""
+    inicio = html[:3000].lstrip().lower()
+    if re.search(r"<(?:!doctype html|html|head|body)\b", inicio):  # página, inclusive XHTML
+        return False
+    tipo = r.headers.get("content-type", "").lower()
+    return inicio.startswith("<?xml") or ("xml" in tipo and "html" not in tipo)
+
+
 def _short(v: str, words: int = 4) -> str:
     return v if len(v.split()) <= words else ""
 
@@ -641,6 +650,11 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
     antibot = S.tela_de_verificacao(html)
     if r.status_code >= 400 and not antibot:
         res.status = f"http_{r.status_code}"
+        return res
+    if not antibot and _e_xml(r, html):
+        res.status, res.loja_virtual, res.paginas_lidas = "ok", "nao", 1
+        res.observacao = "o endereço responde um arquivo XML, não uma página"
+        classify(res, alvo)
         return res
     text, links = analyze_html(html, r.url, res, produto)
     if nicho:

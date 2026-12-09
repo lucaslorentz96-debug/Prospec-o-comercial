@@ -144,6 +144,15 @@ def _sem_repetidos(listas: list[list[str]]) -> list[list[str]]:
     return out
 
 
+def _lidos_no_fim(listas: list[list[str]], lidos: set[str]) -> list[list[str]]:
+    """Tira de cada lista os sites já lidos e devolve as listas e, por último, esses sites (mesma ordem)."""
+    out, fim = [], []
+    for lista in listas:
+        out.append([s for s in lista if discover.host(s) not in lidos])
+        fim += [s for s in lista if discover.host(s) in lidos]
+    return out + [fim]
+
+
 def reabrir_bloqueados():
     """Abre no navegador os sites que bloquearam o robô numa varredura anterior e refaz a planilha."""
     from prospector import navegador as NV
@@ -258,7 +267,9 @@ def main():
         matcher = produto or (NichoMatcher.from_arg(nicho) if nicho else None)
         c0, c1, c2 = discover.crux_camadas("br", None, matcher, amplo=amplo)
         conhecidas, c0, c1, c2 = _sem_repetidos([conhecidas, c0, c1, c2])
-        sites = conhecidas + c0 + c1 + c2
+        # já lidos (últimos 6 meses) sem o gateway escolhido, ou que não são loja: ficam para o fim da fila
+        c0, c1, c2, fim = _lidos_no_fim([c0, c1, c2], discover.ja_lidos(None if todos else alvo))
+        sites = conhecidas + c0 + c1 + c2 + fim
         print()
         if conhecidas:
             quem = f"usam {alvo}" if not todos else "têm gateway identificado"
@@ -273,7 +284,11 @@ def main():
             print(f"  {len(c1):>7} lojas e distribuidoras")
         if amplo:
             print(f"  {len(c2):>7} outros sites (a maioria não é loja e é descartada rápido)")
-        sugestao = min(len(sites), 20000) if amplo else len(sites)
+        if fim:
+            motivo = "não são loja" if todos else f"não usam {alvo}"
+            print(f"  {len(fim):>7} sites que varreduras dos últimos 6 meses já leram e {motivo}: ficam para o fim")
+        novos = len(sites) - len(fim) or len(sites)
+        sugestao = min(novos, 20000) if amplo else novos
         if not sites:
             print("Nenhum site encontrado. Tente outras palavras-chave.")
             return

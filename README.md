@@ -29,7 +29,10 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
        pelo **conteúdo** do site: uma distribuidora/atacadista que vende whey e creatina entra em suplementos;
      - **Busca ampla**: também sites sem essas palavras no nome (centenas de milhares; você escolhe quantos);
      - **Minha lista** (`.txt`, um site por linha);
-   - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela);
+   - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela). Sites que
+     varreduras dos últimos 6 meses já leram e que não interessam (com um gateway só: os que não usam esse
+     gateway; com todos: os que não são loja) ficam para o **fim da fila**, e o número sugerido conta só os
+     outros. Assim o tempo vai para sites ainda não lidos. As varreduras anteriores são as da pasta `resultados`;
    - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`.

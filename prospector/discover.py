@@ -125,13 +125,64 @@ def _baixar_crux(pais: str, mes: str) -> bytes | None:
     return r.content
 
 
-def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list[str]:
-    """Lojas de varreduras anteriores (planilhas e .json em resultados/) que usam o gateway-alvo
-    (alvo=None: qualquer gateway confirmado). Na busca por produto elas são verificadas primeiro."""
+def host(site) -> str:
+    """Domínio do site, sem www (aceita "https://www.loja.com.br/" e "loja.com.br")."""
+    s = str(site or "").strip().lower()
+    return urlparse(s if "//" in s else "//" + s).netloc.removeprefix("www.")
+
+
+def _anteriores(pasta: Path, abas: tuple[str, ...], dias: int | None = None):
+    """Linhas (dict) das varreduras anteriores em resultados/: os .json de cada varredura (mais recentes
+    primeiro), os .csv e as abas `abas` das planilhas .xlsx. dias: só arquivos salvos nesse período."""
     import csv
     import json
 
-    pasta = pasta or CACHE.parent / "resultados"
+    desde = time.time() - dias * 86400 if dias else 0
+
+    def arquivos(padrao):
+        achados = []
+        for arq in pasta.glob(padrao):
+            try:
+                quando = arq.stat().st_mtime
+            except OSError:
+                continue
+            if quando >= desde:
+                achados.append((-quando, arq))
+        return [arq for _, arq in sorted(achados)]
+
+    for arq in arquivos("*/*.json"):
+        try:
+            linhas = json.loads(arq.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(linhas, list):
+            yield from (r for r in linhas if isinstance(r, dict))
+    for arq in arquivos("*.csv"):
+        try:
+            with open(arq, encoding="utf-8-sig") as fh:
+                linhas = list(csv.DictReader(fh))
+        except (OSError, ValueError, csv.Error):
+            continue
+        yield from linhas
+    for arq in arquivos("*.xlsx") if abas else []:
+        linhas = []
+        try:
+            from openpyxl import load_workbook
+
+            wb = load_workbook(arq, read_only=True)
+            for aba in dict.fromkeys(a for a in abas if a):
+                if aba in wb.sheetnames:
+                    it = wb[aba].iter_rows(values_only=True)
+                    cab = [str(c or "") for c in next(it, [])]
+                    linhas += [dict(zip(cab, linha)) for linha in it]
+            wb.close()
+        except Exception:  # planilha aberta/corrompida: ignora
+            continue
+        yield from linhas
+
+
+def _usa(alvo: str | None):
+    """Diz se uma linha de varredura anterior usa o gateway-alvo (alvo=None: qualquer gateway confirmado)."""
     padrao = re.compile(r"(?:^|; )" + re.escape(alvo) + r" \(") if alvo else re.compile(r"\(confirmado\)")
 
     def usa(r: dict) -> bool:
@@ -139,42 +190,43 @@ def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list
             return True
         return bool(padrao.search(str(r.get("gateways") or "")))
 
+    return usa
+
+
+def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list[str]:
+    """Lojas de varreduras anteriores (planilhas e .json em resultados/) que usam o gateway-alvo
+    (alvo=None: qualquer gateway confirmado). Na busca por produto elas são verificadas primeiro."""
+    pasta = pasta or CACHE.parent / "resultados"
+    usa = _usa(alvo)
+    nome_aba = re.sub(r"[\[\]:*?/\\]", " ", alvo or "").strip()[:31]  # aba "PagSeguro PagBank"
     vistos, out = set(), []
-
-    def junta(rows):
-        for r in rows:
-            site = str(r.get("site") or "")
-            host = urlparse(site).netloc.lower().removeprefix("www.")
-            if host and host not in vistos and usa(r):
-                vistos.add(host)
-                out.append(site)
-
-    for arq in sorted(pasta.glob("*/*.json"), key=lambda x: -x.stat().st_mtime):
-        try:
-            junta(json.loads(arq.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            continue
-    for arq in pasta.glob("*.csv"):
-        try:
-            with open(arq, encoding="utf-8-sig") as fh:
-                junta(list(csv.DictReader(fh)))
-        except (OSError, ValueError, csv.Error):
-            continue
-    for arq in pasta.glob("*.xlsx"):
-        try:
-            from openpyxl import load_workbook
-
-            wb = load_workbook(arq, read_only=True)
-            nome_aba = re.sub(r"[\[\]:*?/\\]", " ", alvo or "").strip()[:31]  # aba "PagSeguro PagBank"
-            for aba in dict.fromkeys(("Gateway identificado", alvo or "", nome_aba)):
-                if aba in wb.sheetnames:
-                    it = wb[aba].iter_rows(values_only=True)
-                    cab = [str(c or "") for c in next(it, [])]
-                    junta(dict(zip(cab, linha)) for linha in it)
-            wb.close()
-        except Exception:  # planilha aberta/corrompida: ignora
-            continue
+    for r in _anteriores(pasta, ("Gateway identificado", alvo or "", nome_aba)):
+        site = str(r.get("site") or "")
+        h = host(site)
+        if h and h not in vistos and usa(r):
+            vistos.add(h)
+            out.append(site)
     return out
+
+
+def ja_lidos(alvo: str | None = None, pasta: Path | None = None, dias: int = 180) -> set[str]:
+    """Sites lidos sem problema nas varreduras dos últimos `dias` dias que não interessam de novo: com um
+    gateway-alvo, os que não usam esse gateway; sem alvo, os que não são loja virtual. O assistente deixa
+    esses sites para o fim da fila, para o tempo da varredura ir para sites ainda não lidos.
+    Um site com uma leitura que interessa (em qualquer arquivo) não entra."""
+    pasta = pasta or CACHE.parent / "resultados"
+    usa = _usa(alvo)
+    fora, dentro = set(), set()
+    # as planilhas não dizem se o site é loja: sem alvo, só os .json/.csv contam
+    for r in _anteriores(pasta, ("Todos",) if alvo else (), dias):
+        h = host(r.get("site"))
+        if not h or r.get("status") != "ok":
+            continue
+        if usa(r) if alvo else r.get("loja_virtual") != "nao":
+            dentro.add(h)
+        else:
+            fora.add(h)
+    return fora - dentro
 
 
 def crux_camadas(pais: str = "br", mes: str | None = None, nicho: NichoMatcher | None = None,

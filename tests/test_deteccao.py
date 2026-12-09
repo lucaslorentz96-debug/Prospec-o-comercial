@@ -386,3 +386,80 @@ def test_produto_com_palavras_para_excluir():
         assert not p.principal(nome), nome
     with pytest.raises(ValueError):
         Produto("-pressao")
+
+
+def test_endereco_que_responde_xml_nao_e_pagina():
+    import requests
+
+    from prospector.scraper import _e_xml
+
+    def resp(tipo):
+        r = requests.Response()
+        r.headers["content-type"] = tipo
+        return r
+
+    erro_cdn = '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code></Error>'
+    feed = '<rss version="2.0"><channel><title>Blog</title></channel></rss>'
+    xhtml = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
+             '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\n<html xmlns="http://www.w3.org/1999/xhtml">')
+    assert _e_xml(resp("application/xml"), erro_cdn) and _e_xml(resp(""), erro_cdn)
+    assert _e_xml(resp("text/xml; charset=utf-8"), feed)
+    assert not _e_xml(resp("application/xhtml+xml"), xhtml) and not _e_xml(resp("text/xml"), xhtml)
+    assert not _e_xml(resp("text/html"), "<!DOCTYPE html><head><title>Loja</title></head>")
+
+
+def test_aviso_de_xml_lido_como_html_nao_aparece_na_tela():
+    import subprocess
+
+    raiz = Path(__file__).resolve().parent.parent
+    codigo = ("from prospector.scraper import Result, analyze_html\n"
+              "analyze_html('<?xml version=\"1.0\"?><urlset><url><loc>https://a.com.br/</loc></url></urlset>', "
+              "'https://a.com.br/', Result(site='https://a.com.br/'))\n")
+    p = subprocess.run([sys.executable, "-W", "always", "-c", codigo], cwd=raiz, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert "Warning" not in p.stderr, p.stderr
+
+
+def test_sites_ja_lidos_sem_o_gateway_ficam_no_fim(tmp_path):
+    import json
+    import os
+    import time
+
+    from openpyxl import Workbook
+
+    import iniciar
+    from prospector import discover
+
+    (tmp_path / "busca_rede").mkdir()
+    (tmp_path / "busca_rede" / "varredura.json").write_text(json.dumps([
+        {"site": "https://a.com.br/", "status": "ok", "alvo": "Rede", "usa_alvo": "nao",
+         "gateways": "Cielo (confirmado)", "loja_virtual": "sim"},
+        {"site": "https://www.b.com.br/", "status": "ok", "alvo": "Rede", "usa_alvo": "sim",
+         "gateways": "Rede (confirmado)", "loja_virtual": "sim"},
+        {"site": "https://c.com.br/", "status": "http_403", "alvo": "Rede", "usa_alvo": "nao", "gateways": ""},
+        {"site": "https://d.com.br/", "status": "ok", "alvo": "Rede", "usa_alvo": "nao", "gateways": "",
+         "loja_virtual": "nao"},
+        {"site": "https://e.com.br/", "status": "ok", "alvo": "Rede", "usa_alvo": "nao", "gateways": "",
+         "loja_virtual": "sim"},
+    ]), encoding="utf-8")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Todos"
+    ws.append(["site", "gateways", "status"])
+    ws.append(["https://e.com.br/", "Rede (provável)", "ok"])  # outra leitura com Rede: não vai para o fim
+    ws.append(["https://f.com.br/", "Mercado Pago (confirmado)", "ok"])
+    wb.save(tmp_path / "anterior.xlsx")
+    (tmp_path / "antiga").mkdir()
+    velha = tmp_path / "antiga" / "varredura.json"
+    velha.write_text(json.dumps([{"site": "https://g.com.br/", "status": "ok", "gateways": "", "loja_virtual": "nao"}]),
+                     encoding="utf-8")
+    meses = time.time() - 200 * 86400
+    os.utime(velha, (meses, meses))  # leitura de mais de 6 meses: lê de novo
+
+    assert discover.ja_lidos("Rede", tmp_path) == {"a.com.br", "d.com.br", "f.com.br"}
+    assert discover.ja_lidos(None, tmp_path) == {"d.com.br"}
+    assert discover.ja_lidos(None, tmp_path, dias=365) == {"d.com.br", "g.com.br"}
+    assert discover.lojas_conhecidas("Rede", tmp_path) == ["https://www.b.com.br/"]
+    listas = iniciar._lidos_no_fim([["a.com.br", "x.com.br"], ["d.com.br", "y.com.br", "f.com.br"]],
+                                   discover.ja_lidos("Rede", tmp_path))
+    assert listas == [["x.com.br"], ["y.com.br"], ["a.com.br", "d.com.br", "f.com.br"]]
