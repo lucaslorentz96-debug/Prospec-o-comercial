@@ -62,6 +62,8 @@ def main(argv=None):
     ap.add_argument("--alvo", default="Rede")
     ap.add_argument("--plataformas-alvo", default="Wbuy,Tray,iSET,Webstore,Fastcommerce",
                     help="plataformas com integração nativa do alvo, destacadas em 'Verificar manualmente'")
+    ap.add_argument("--so-alvo", action="store_true",
+                    help="planilha só com o gateway-alvo (+ sites a verificar), sem colunas de outros gateways")
     a = ap.parse_args(argv)
 
     from openpyxl import Workbook
@@ -85,16 +87,20 @@ def main(argv=None):
         ),
         "Todos": rows,
     }
+    cols = COLS
+    if a.so_alvo:
+        abas = {k: v for k, v in abas.items() if k in (a.alvo, "Verificar manualmente")}
+        cols = [c for c in COLS if c != "gateways"]
     wb = Workbook()
     wb.remove(wb.active)
     for nome, lista in abas.items():
         ws = wb.create_sheet(nome[:31])
-        ws.append(COLS)
+        ws.append(cols)
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF")
             c.fill = PatternFill("solid", fgColor="1F3A5F")
         for r in lista:
-            ws.append([r.get(k, "") for k in COLS])
+            ws.append([r.get(k, "") for k in cols])
             if r.get("usa_alvo") == "sim":
                 for c in ws[ws.max_row]:
                     c.fill = PatternFill("solid", fgColor="D9F2E3")
@@ -103,7 +109,7 @@ def main(argv=None):
                     c.fill = PatternFill("solid", fgColor="FFF4CE")
         widths = {"site": 34, "titulo": 40, "evidencia_alvo": 70, "gateways": 45, "plataforma": 22, "emails": 34,
                   "descricao": 50, "url_final": 34}
-        for i, k in enumerate(COLS, 1):
+        for i, k in enumerate(cols, 1):
             ws.column_dimensions[get_column_letter(i)].width = widths.get(k, 16)
         ws.freeze_panes = "B2"
         ws.auto_filter.ref = ws.dimensions

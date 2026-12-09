@@ -112,12 +112,12 @@ def main():
     minutos = max(1, len(sites) // 60)
     print(f"\nVerificando {len(sites)} sites (estimativa: ~{minutos} min). Pode deixar a janela aberta.\n")
     bruto = pasta / "varredura"
-    scraper.main([str(lista), "--nicho", nicho, "--alvo", alvo, "--so-lojas", "-w", "16", "-o", str(bruto)])
+    scraper.main([str(lista), "--nicho", nicho, "--alvo", alvo, "--so-lojas", "--tela-so-alvo", "-w", "16", "-o", str(bruto)])
 
     # 5) Planilha final
     planilha = pasta / f"prospeccao_{nome}_{re.sub(r'[^a-z0-9]+', '', alvo.lower())}.xlsx"
     print()
-    compilar.main([str(bruto) + ".json", "-o", str(planilha), "--alvo", alvo])
+    compilar.main([str(bruto) + ".json", "-o", str(planilha), "--alvo", alvo, "--so-alvo"])
     for ext in (".csv", ".xlsx"):  # deixa só a planilha final (o .json fica para reaproveitar)
         Path(str(bruto) + ext).unlink(missing_ok=True)
     print("\n" + "=" * 60)

@@ -494,6 +494,8 @@ def main(argv=None):
                                    "palavras separadas por vírgula (ex.: 'whey,creatina,vitamina')")
     ap.add_argument("--so-lojas", action="store_true", help="só aprofunda sites que parecem loja virtual")
     ap.add_argument("--so-alvo", action="store_true", help="na saída, manter só quem usa o gateway-alvo (sim/provavel)")
+    ap.add_argument("--tela-so-alvo", action="store_true",
+                    help="na tela, mostra só o progresso e as lojas que usam o gateway-alvo")
     ap.add_argument("--so-nicho", action="store_true", help="na saída, manter só sites do nicho")
     ap.add_argument("--timeout", type=int, default=TIMEOUT)
     ap.add_argument("--proxy", help="proxy próprio, ex.: http://usuario:senha@host:porta (também lê HTTPS_PROXY)")
@@ -513,9 +515,18 @@ def main(argv=None):
             except Exception as e:  # nunca derruba a varredura por causa de um site
                 r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
             results.append(r)
-            flag = {"sim": f"{a.alvo} ✔", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
-            nflag = "[nicho]" if r.nicho else ""
-            print(f"[{i}/{len(uniq)}] {r.status:<18} {flag:<10} {nflag:<7} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
+            if a.tela_so_alvo:
+                if r.usa_alvo != "nao":
+                    achou = "CONFIRMADA" if r.usa_alvo == "sim" else "provável"
+                    print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}" + " " * 20, file=sys.stderr, flush=True)
+                n_sim = sum(x.usa_alvo == "sim" for x in results)
+                n_prov = sum(x.usa_alvo == "provavel" for x in results)
+                print(f"\r  Verificados {i}/{len(uniq)}  |  {a.alvo} confirmada: {n_sim}  provável: {n_prov}   ",
+                      end="", file=sys.stderr, flush=True)
+            else:
+                flag = {"sim": f"{a.alvo} ✔", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
+                nflag = "[nicho]" if r.nicho else ""
+                print(f"[{i}/{len(uniq)}] {r.status:<18} {flag:<10} {nflag:<7} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
             if i % 500 == 0:  # salva parcial em varreduras longas
                 write_outputs(results, a.saida)
     if a.so_alvo:
@@ -524,7 +535,10 @@ def main(argv=None):
         results = [r for r in results if r.nicho]
     write_outputs(results, a.saida)
     n = sum(r.usa_alvo == "sim" for r in results)
-    print(f"\nPronto: {n} com {a.alvo} confirmada. Arquivos: {a.saida}.csv / .xlsx / .json", file=sys.stderr)
+    if a.tela_so_alvo:
+        print(f"\n\nConcluído: {n} lojas com {a.alvo} confirmada.", file=sys.stderr)
+    else:
+        print(f"\nPronto: {n} com {a.alvo} confirmada. Arquivos: {a.saida}.csv / .xlsx / .json", file=sys.stderr)
 
 
 if __name__ == "__main__":
