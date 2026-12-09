@@ -69,8 +69,16 @@ instalados (aparecem como "provável").
 - O robô respeita `robots.txt`, lê no máximo 4 páginas por loja e, em lojas WordPress, só as APIs públicas que o
   próprio site usa (`/wp-json/` e o carrinho vazio). Rodar da sua conexão normal (não de servidor em nuvem)
   reduz os bloqueios.
-- `resultados/lojas_wbuy.txt`: lojas na plataforma Wbuy para conferir no navegador.
 - Para a abordagem comercial, siga a LGPD (legítimo interesse e opção de descadastro).
+
+## Resultados já prontos (varreduras de exemplo)
+
+| Arquivo | O que tem |
+|---|---|
+| `resultados/suplementos_rede.xlsx` | suplementos + distribuidoras/atacados (2.858 sites verificados) |
+| `resultados/prospeccao_rede.xlsx` | todas as varreduras feitas até agora (~12 mil sites), com todos os gateways |
+| `resultados/lojas_com_rede.csv` | só as lojas com Rede (sim e provável) |
+| `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
 ## Uso avançado (linha de comando)
 
