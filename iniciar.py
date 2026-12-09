@@ -109,6 +109,7 @@ def _slug(texto: str) -> str:
 def pedir_produto() -> Produto:
     print("\nDigite o produto que a loja precisa vender. Exemplos: monitor | whey | cadeira gamer")
     print("Para mais de um, separe por vírgula: monitor, notebook")
+    print("Para tirar outro sentido da palavra, use - na frente: monitor -pressao -cardiaco")
     while True:
         txt = perguntar("Produto")
         try:
@@ -185,7 +186,7 @@ def reabrir_bloqueados():
         args += ["--produto", produto.texto, "--produto-quando", "todos" if alvo == "todos" else "alvo"]
     NV.main(args)
     jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(saida) + ".json"]
-    sobre = _slug(produto.texto if produto else pasta.name)
+    sobre = _slug(produto.nome if produto else pasta.name)
     planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
     pl_args = jsons + ["-o", str(planilha), "--alvo", alvo]
     if produto:
@@ -237,7 +238,7 @@ def main():
         "Minha própria lista (.txt com um site por linha)",
     ]
     fonte = escolher("De onde vêm as lojas?", fontes)
-    nome = _slug(produto.texto if produto else (nicho or "todas_lojas"))
+    nome = _slug(produto.nome if produto else (nicho or "todas_lojas"))
     alvo_slug = _alvo_slug(alvo)
     pasta = PASTA / "resultados" / f"{nome}_{alvo_slug}_{datetime.date.today():%Y%m%d}"
     pasta.mkdir(parents=True, exist_ok=True)
@@ -263,7 +264,7 @@ def main():
             quem = f"usam {alvo}" if not todos else "têm gateway identificado"
             print(f"  {len(conhecidas):>7} lojas que já {quem} (de varreduras anteriores): vêm primeiro")
         if produto:
-            print(f"  {len(c0):>7} sites com \"{produto.texto}\" no nome")
+            print(f"  {len(c0):>7} sites com \"{produto.nome}\" no nome")
             print(f"  {len(c1):>7} lojas e distribuidoras em geral (o produto é conferido em cada loja)")
         elif nicho:
             print(f"  {len(c0):>7} sites com o nicho no nome")
@@ -324,13 +325,13 @@ def main():
     print("\n" + "=" * 64)
     print(f"  PRONTO! Planilha: {planilha}")
     if todos:
-        quem = f" que vendem {produto.texto}" if produto else (" do nicho" if nicho else "")
+        quem = f" que vendem {produto.nome}" if produto else (" do nicho" if nicho else "")
         print(f"  Aba \"Resumo\": quantas lojas{quem} usam cada gateway (clique para abrir a aba dele).")
         print("  Uma aba para cada gateway (Rede, Cielo, Getnet, Mercado Pago…), com as lojas que usam ele.")
         if produto:
-            print(f"  Aba \"{produto.texto}\": todas as lojas que vendem {produto.texto}, com o gateway de cada uma.")
+            print(f"  Aba \"{produto.nome}\": todas as lojas que vendem {produto.nome}, com o gateway de cada uma.")
     elif produto:
-        print(f"  Aba \"{alvo} - {produto.texto}\": lojas com {alvo} que vendem {produto.texto}.")
+        print(f"  Aba \"{alvo} - {produto.nome}\": lojas com {alvo} que vendem {produto.nome}.")
     else:
         print("  Abas: lojas com o gateway" + (" (no nicho e em outros nichos)" if nicho else "")
               + ", sites para verificar no navegador e Legenda.")

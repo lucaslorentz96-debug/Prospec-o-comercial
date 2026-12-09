@@ -46,8 +46,9 @@ Para cada loja, o robô confere se ela vende o produto, sem baixar o catálogo i
 3. o **mapa do site** (`sitemap.xml`), que lista categorias e produtos;
 4. sem mapa do site: a caixa de busca da loja, quando o site permite robôs nela.
 
-`monitor` também acha "monitores", "Monitor Gamer LG" e `/monitor-lg-24-ips`. Já "monitoramento" não conta. Para
-achar mais de um produto, separe por vírgula: `monitor, notebook`. Com todos os gateways, o produto é conferido
+`monitor` também acha "monitores", "Monitor Gamer LG" e `/monitor-lg-24-ips`. Já "monitoramento" não conta, nem
+itens **para** o produto: "suporte para monitor", "luminária p/ monitor", "bicicleta com monitor". Para achar mais
+de um produto, separe por vírgula: `monitor, notebook`. Com todos os gateways, o produto é conferido
 em todas as lojas. Com um gateway só (ex.: Rede), apenas nas lojas que usam esse gateway, o que deixa a busca
 mais rápida.
 
@@ -61,8 +62,9 @@ Colunas novas:
   `nao` ou `nao_verificado` (a loja não deixa conferir);
 - **`produtos_achados`**: quantos achou e exemplos com link, para clicar e conferir.
 
-A palavra é procurada no nome do produto. Por isso "Monitor para Gordura" ou "Monitor Cardíaco" também contam.
-Os exemplos na planilha mostram o que foi achado.
+A palavra é procurada no nome do produto. Por isso "Monitor de Pressão" ou "Monitor Cardíaco" também contam.
+Para tirar esses outros sentidos, ponha `-` na frente das palavras: `monitor -pressao -cardiaco -bebe`. Os exemplos
+na planilha mostram o que foi achado.
 
 ## Sites que bloqueiam o robô
 
@@ -178,7 +180,7 @@ instalados (aparecem como "provável").
 | `resultados/prospeccao_todos_gateways.xlsx` | todas as varreduras feitas até agora (~12,6 mil sites; ~4,7 mil com gateway identificado): Resumo + uma aba para cada gateway, com o gateway de cada meio (Pix, cartão, parcelado, boleto…) |
 | `resultados/suplementos_todos_gateways.xlsx` | suplementos + distribuidoras/atacados (2.858 sites verificados), uma aba para cada gateway |
 | `resultados/lojas_por_gateway.csv` | uma linha por loja e gateway: filtre a coluna `gateway` (ex.: Rede, Cielo, Getnet) |
-| `resultados/exemplo_monitor_todos_gateways.xlsx` | exemplo da busca por produto: lojas que vendem monitor, uma aba para cada gateway |
+| `resultados/exemplo_monitor_todos_gateways.xlsx` | exemplo da busca por produto: lojas que vendem monitor, uma aba para cada gateway (busca com `-` para tirar monitor de pressão, cardíaco, de áudio, de bebê…; a lista completa está na Legenda) |
 | `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
 Nessas varreduras apareceram 26 gateways. Lojas por gateway (confirmado + provável): Mercado Pago 1.704,

@@ -310,7 +310,7 @@ def main(argv=None) -> Path:
         base = rows
         if produto is not None:
             base = [r for r in rows if r.get("vende_produto") in ("sim", "provavel")]
-            nova_aba(produto.texto, base)
+            nova_aba(produto.nome, base)
         elif a.nicho:
             base = [r for r in rows if r.get("nicho")]
         por_gw: dict[str, list[dict]] = {}
@@ -323,15 +323,15 @@ def main(argv=None) -> Path:
         if produto is not None:
             conferir = [r for r in rows if r["_niveis"] and r.get("vende_produto") == "nao_verificado"]
             if conferir:
-                nova_aba(f"conferir {produto.texto}", conferir)
+                nova_aba(f"conferir {produto.nome}", conferir)
         elif a.nicho:
             nova_aba("Outros nichos", [r for r in rows if r["_niveis"] and not r.get("nicho")])
     elif produto is not None:
         vendem = [r for r in rows if r.get("vende_produto") in ("sim", "provavel")]
-        nova_aba(f"{a.alvo} - {produto.texto}", [r for r in vendem if r.get("usa_alvo") in ("sim", "provavel")])
+        nova_aba(f"{a.alvo} - {produto.nome}", [r for r in vendem if r.get("usa_alvo") in ("sim", "provavel")])
         conferir = [r for r in com_alvo if r.get("vende_produto") == "nao_verificado"]
         if conferir:
-            nova_aba(f"{a.alvo} - conferir {produto.texto}", conferir)
+            nova_aba(f"{a.alvo} - conferir {produto.nome}", conferir)
     elif a.nicho:
         nova_aba(f"{a.alvo} - {a.nicho}", [r for r in com_alvo if r.get("nicho")])
         nova_aba(f"{a.alvo} - outros nichos", [r for r in com_alvo if not r.get("nicho")])
@@ -371,7 +371,7 @@ def main(argv=None) -> Path:
 
     if gw_da_aba:
         ws = wb.create_sheet("Resumo")
-        quais = (f"que vendem {produto.texto}" if produto is not None
+        quais = (f"que vendem {produto.nome}" if produto is not None
                  else f"do nicho {a.nicho}" if a.nicho else "")
         cabecalho(ws, ["gateway", f"lojas {quais}".strip(), "confirmado", "provável"])
         for nome, gw in gw_da_aba.items():
@@ -411,7 +411,11 @@ def main(argv=None) -> Path:
     ws = wb.create_sheet("Legenda")
     cabecalho(ws, ["Coluna / termo", "O que significa"])
     presentes = set(abas) | ({"Resumo"} if gw_da_aba else set())
-    for termo, texto in legenda(a.alvo, a.nicho, plats, produto.texto if produto else None):
+    itens = legenda(a.alvo, a.nicho, plats, produto.nome if produto else None)
+    if produto is not None and produto.fora:
+        itens.insert(0, ("Busca", f"\"{produto.texto}\": as palavras com - na frente ({', '.join(produto.fora)}) "
+                                  "tiram da busca os produtos que têm essas palavras no nome (outros sentidos)."))
+    for termo, texto in itens:
         aba = re.match(r'Aba "(.+)"$', termo)
         if aba and _nome_aba(aba.group(1)) not in presentes:
             continue  # aba que não entrou nesta planilha (ex.: com --so-alvo)

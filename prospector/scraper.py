@@ -806,7 +806,7 @@ class Tela:
             return
         prod = ""
         if self.produto is not None:
-            prod = f"  — vende {self.produto.texto}" if r.vende_produto == "sim" else f"  — talvez venda {self.produto.texto}"
+            prod = f"  — vende {self.produto.nome}" if r.vende_produto == "sim" else f"  — talvez venda {self.produto.nome}"
         if self.todos:
             print(f"\r  >> {r.site}{prod}  | {r.gateways or 'gateway não identificado'}" + " " * 10,
                   file=sys.stderr, flush=True)
@@ -826,7 +826,7 @@ class Tela:
             partes.append("lojas com gateway identificado" + (" no nicho" if self.nicho is not None else "")
                           + f": {sum(self.interessa(x) for x in results)}")
         if self.produto is not None:
-            partes.append(f"com {self.produto.texto}"
+            partes.append(f"com {self.produto.nome}"
                           + ("" if self.todos else f" e {a.alvo}")
                           + f": {sum(self.interessa(x) for x in results)}")
         print(f"\r  {rotulo} {i}/{n}  |  " + "  |  ".join(partes) + "   ", end="", file=sys.stderr, flush=True)
@@ -969,7 +969,7 @@ def main(argv=None, ao_salvar=None):
     resumo = (f"{n} lojas com {a.alvo} confirmada" if not todos else
               f"{len(results)} sites, {sum('(confirmado)' in r.gateways for r in results)} com gateway identificado")
     if produto is not None:
-        resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.texto}"
+        resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.nome}"
     if a.tela_so_alvo:
         print(f"\n\nConcluído: {resumo}.", file=sys.stderr)
     else:

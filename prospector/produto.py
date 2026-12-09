@@ -10,7 +10,9 @@ Respeita o robots.txt. A página de busca de muitas lojas é proibida para robô
 por isso o caminho principal é o sitemap, que existe justamente para robôs.
 
 Palavras: "monitor" também acha "monitores", "Monitor Gamer", "/monitor-lg-24-ips"; várias palavras-chave
-separadas por vírgula ("monitor, cadeira gamer") valem qualquer uma delas.
+separadas por vírgula ("monitor, cadeira gamer") valem qualquer uma delas. Itens PARA o produto não contam
+("suporte para monitor", "bicicleta com monitor"), e palavras com "-" na frente tiram outros sentidos da palavra
+("monitor -pressao -cardiaco" ignora "Monitor de Pressão" e "Monitor Cardíaco").
 """
 from __future__ import annotations
 
@@ -68,12 +70,37 @@ def _variantes(w: str) -> str:
     return "(?:" + "|".join(sorted(pats)) + ")"
 
 
+def _variantes_fora(w: str) -> str:
+    """Palavra a excluir: também no feminino/masculino (cardiaco → cardiaca), para tirar o sentido todo."""
+    pats = [_variantes(w)]
+    if len(w) > 3 and w[-1] in "oa":
+        pats.append(_variantes(w[:-1] + ("a" if w[-1] == "o" else "o")))
+    return "(?:" + "|".join(pats) + ")"
+
+
+# Item PARA o produto, não o produto: "suporte para monitor", "luminária p/ monitor", "bicicleta com monitor",
+# "fone de ouvido monitor", "suporte para TV e monitor". Vale a palavra logo antes do produto ou a anterior a
+# ela (pulando um "e"/"ou").
+_PREPOSICOES = r"para|pra|p|com|de|do|da|dos|das|no|na|nos|nas|em"  # "p" = "p/" num endereço (suporte-p-monitor)
+_ACESSORIOS = (r"suportes?|bases?|bracos?|luminarias?|cabos?|capas?|peliculas?|adaptador(?:es)?|protetor(?:es)?|"
+               r"cases?|organizador(?:es)?|limpador(?:es)?")
+_ANTES = re.compile(rf"(?:(?<![a-z0-9])(?:{_PREPOSICOES}|{_ACESSORIOS})(?:[^a-z0-9]{{1,3}}[a-z0-9]+)?"
+                    rf"(?:[^a-z0-9]{{1,3}}(?:e|ou))?[^a-z0-9]{{1,3}}|(?<![a-z0-9])[cp]/[^a-z0-9]{{0,2}})$")
+
+
 class Produto:
-    """Palavras-chave do produto. Ex.: Produto("monitor, cadeira gamer")."""
+    """Palavras-chave do produto. Ex.: Produto("monitor, cadeira gamer") ou Produto("monitor -pressao")."""
 
     def __init__(self, termos: str):
-        self.texto = ", ".join(t.strip() for t in re.split(r"[,;]", termos) if t.strip())
-        self.termos = [t.strip() for t in self.texto.split(",") if t.strip()]
+        termos = re.sub(r"(^|\s)-\s+(?=\w)", r"\1-", termos or "")  # "monitor - pressao" = "monitor -pressao"
+        self.texto = ", ".join(re.sub(r"\s+", " ", t).strip() for t in re.split(r"[,;]", termos) if t.strip())
+        self.termos, fora = [], []
+        for t in self.texto.split(","):
+            positivas = [w for w in t.split() if not w.startswith("-")]
+            fora += [w[1:] for w in t.split() if w.startswith("-") and len(w) > 1]
+            if positivas:
+                self.termos.append(" ".join(positivas))
+        self.nome = ", ".join(self.termos)  # para abas e mensagens: "monitor" (sem as palavras com "-")
         partes = []
         for t in self.termos:
             palavras = re.findall(r"[a-z0-9]+", fold(t))
@@ -82,13 +109,28 @@ class Produto:
         if not partes:
             raise ValueError("palavra-chave vazia")
         self.rx = re.compile(r"(?<![a-z0-9])(?:" + "|".join(partes) + r")(?![a-z0-9])")
+        palavras_fora = sorted({w for f in fora for w in re.findall(r"[a-z0-9]+", fold(f))})
+        self.fora = palavras_fora
+        self.rx_fora = (re.compile(r"(?<![a-z0-9])(?:" + "|".join(_variantes_fora(w) for w in palavras_fora)
+                                   + r")(?![a-z0-9])") if palavras_fora else None)
         self.dom_termos = sorted({"".join(re.findall(r"[a-z0-9]+", fold(t))) for t in self.termos} - {""})
 
     def __repr__(self) -> str:
         return f"Produto({self.texto!r})"
 
     def acha(self, s: str) -> bool:
-        return bool(s) and bool(self.rx.search(fold(s)))
+        """A palavra aparece (e nenhuma das palavras com "-" na frente)."""
+        if not s:
+            return False
+        s = fold(s)
+        return bool(self.rx.search(s)) and not (self.rx_fora and self.rx_fora.search(s))
+
+    def principal(self, s: str) -> bool:
+        """Nome/endereço de um produto: ele é o produto procurado, não um item para ele."""
+        if not self.acha(s):
+            return False
+        s = fold(s)
+        return any(not _ANTES.search(s[max(0, m.start() - 40):m.start()]) for m in self.rx.finditer(s))
 
     def conta(self, s: str) -> int:
         return len(self.rx.findall(fold(s))) if s else 0
@@ -139,7 +181,7 @@ def _links(soup, page_url: str, prod: Produto, ja: list[tuple[str, str]], maximo
         if _NAO_PRODUTO.search(href):
             continue
         texto = a.get_text(" ", strip=True)[:200] or a.get("title") or ""
-        if prod.acha(f"{texto} {unquote(p.path)}"):
+        if prod.principal(f"{texto} {unquote(p.path)}"):
             novos.append((_nome_curto(texto, href), href))
             vistos.add(href)
     return novos
@@ -206,7 +248,7 @@ def busca_woocommerce(f, base: str, prod: Produto) -> list[tuple[str, str]] | No
                 continue
             nome = htmlmod.unescape(re.sub(r"<[^>]+>", "", str(p.get("name") or "")))
             link = str(p.get("permalink") or "")
-            if (prod.acha(nome) or prod.acha(unquote(urlparse(link).path))) and link not in {u for _, u in achados}:
+            if prod.principal(f"{nome} {unquote(urlparse(link).path)}") and link not in {u for _, u in achados}:
                 achados.append((nome[:80] or nome_do_endereco(link), link))
     return achados if respondeu else None
 
@@ -292,7 +334,7 @@ def no_sitemap(f, base: str, prod: Produto, max_arquivos: int = 8,
                 mt = _IMG_TITULO.search(b)
                 titulo = htmlmod.unescape(mt.group(1)) if mt else ""
             conferidos += 1
-            if prod.acha(f"{unquote(urlparse(loc).path)} {titulo}"):
+            if prod.principal(f"{unquote(urlparse(loc).path)} {titulo}"):
                 if loc not in {x for _, x in achados}:
                     achados.append((titulo[:80] or nome_do_endereco(loc), loc))
                 if len(achados) >= 10:

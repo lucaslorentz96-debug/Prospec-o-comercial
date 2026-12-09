@@ -1,5 +1,7 @@
 """Testes do detector (rode com:  python -m pytest tests   ou   python tests/test_deteccao.py)."""
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -348,10 +350,12 @@ def test_planilha_de_todos_os_gateways(tmp_path):
     assert [(r[0], r[cielo[0].index("uso")]) for r in cielo[1:]] == [("https://a.com.br/", "confirmado"),
                                                                        ("https://b.com.br/", "provável")]
     # com produto: as abas de gateway só têm quem vende
-    saida = compilar.main([str(arq), "-o", str(tmp_path / "q.xlsx"), "--produto", "monitor", "--so-alvo", "--quieto"])
+    saida = compilar.main([str(arq), "-o", str(tmp_path / "q.xlsx"), "--produto", "monitor -pressao", "--so-alvo",
+                           "--quieto"])
     wb = load_workbook(saida)
     assert wb.sheetnames[:3] == ["Resumo", "monitor", "Cielo"]
     assert [r[0] for r in wb["Cielo"].iter_rows(values_only=True)][1:] == ["https://a.com.br/"]
+    assert next(wb["Legenda"].iter_rows(min_row=2, values_only=True))[0] == "Busca"
 
 
 def test_assistente_aceita_todos_ou_nome_do_gateway(monkeypatch):
@@ -360,3 +364,25 @@ def test_assistente_aceita_todos_ou_nome_do_gateway(monkeypatch):
                                ("cielo", "Cielo"), ("pagbank", "PagSeguro/PagBank"), ("2", "Rede")):
         monkeypatch.setattr(iniciar, "perguntar", lambda texto, padrao="", d=digitado: d or padrao)
         assert iniciar.escolher_gateway() == esperado, digitado
+
+
+def test_produto_nao_conta_item_para_o_produto():
+    p = Produto("monitor")
+    for nome in ("Monitor Gamer LG 24", "Monitores /informatica/monitores", "USB-C Monitor Portátil 15",
+                 "Monitor LG com suporte", "Atomos Ninja V 4K Recording Monitor"):
+        assert p.principal(nome), nome
+    for nome in ("Suporte para Monitor /suporte-para-monitor", "luminária LED p/ monitor", "suporte monitor office",
+                 "Bicicleta Ergométrica com Monitor", "Fone de ouvido Monitor KZ", "/acessorios-para-monitores/x",
+                 "suporte para TV e monitor de 10 a 100"):
+        assert not p.principal(nome), nome
+
+
+def test_produto_com_palavras_para_excluir():
+    p = Produto("monitor - pressao -cardiaco, notebook -usado")
+    assert p.termos == ["monitor", "notebook"] and p.texto == "monitor -pressao -cardiaco, notebook -usado"
+    assert p.nome == "monitor, notebook"
+    assert p.principal("Monitor LG 24") and p.principal("Notebook Dell")
+    for nome in ("Monitor de Pressão Arterial", "Monitor de Frequência Cardíaca", "Notebook Dell usado"):
+        assert not p.principal(nome), nome
+    with pytest.raises(ValueError):
+        Produto("-pressao")

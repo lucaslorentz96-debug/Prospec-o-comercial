@@ -448,7 +448,7 @@ def main(argv=None):
         if r.usa_alvo != "nao":
             marca = f">> {a.alvo.upper()} {'CONFIRMADA' if r.usa_alvo == 'sim' else 'provável'} "
         if r.vende_produto in ("sim", "provavel"):
-            marca += f"[vende {produto.texto}] "
+            marca += f"[vende {produto.nome}] "
         extra = f" | {r.gateways}" if r.gateways else ""
         print(f"  [{i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
 
