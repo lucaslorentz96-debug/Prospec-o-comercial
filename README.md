@@ -181,6 +181,11 @@ instalados (aparecem como "provável").
 | `resultados/exemplo_monitor_todos_gateways.xlsx` | exemplo da busca por produto: lojas que vendem monitor, uma aba para cada gateway |
 | `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
+Nessas varreduras apareceram 26 gateways. Lojas por gateway (confirmado + provável): Mercado Pago 1.704,
+Nuvem Pago 1.498, Vindi/Yapay 1.021, PagSeguro/PagBank 421, Pagar.me 379, PayPal 294, Appmax 139, Pagaleve 139,
+Asaas 85, Cielo 84, Stone 60, PagHiper 58, PicPay 46, Rede 40, InfinitePay 37, Getnet 27 e outros 10 com menos lojas.
+A aba **Resumo** de cada planilha traz a conta completa.
+
 ## Uso avançado (linha de comando)
 
 ```bash

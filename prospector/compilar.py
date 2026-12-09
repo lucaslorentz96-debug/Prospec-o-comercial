@@ -410,7 +410,11 @@ def main(argv=None) -> Path:
         ws.auto_filter.ref = ws.dimensions
     ws = wb.create_sheet("Legenda")
     cabecalho(ws, ["Coluna / termo", "O que significa"])
+    presentes = set(abas) | ({"Resumo"} if gw_da_aba else set())
     for termo, texto in legenda(a.alvo, a.nicho, plats, produto.texto if produto else None):
+        aba = re.match(r'Aba "(.+)"$', termo)
+        if aba and _nome_aba(aba.group(1)) not in presentes:
+            continue  # aba que não entrou nesta planilha (ex.: com --so-alvo)
         ws.append([termo, texto])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         ws.cell(row=ws.max_row, column=2).alignment = Alignment(wrap_text=True, vertical="top")
