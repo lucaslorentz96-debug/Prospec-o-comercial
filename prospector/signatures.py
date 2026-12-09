@@ -68,7 +68,7 @@ GATEWAYS = {
     },
     "Mercado Pago": {
         "forte": [r"pag_peq\w*?(?:mercadopago)\.(?:png|gif|jpe?g|svg)", r"mercadopago\.com", r"sdk\.mercadopago", r"mercadopago\.js"],
-        "media": [r"(?<![a-z])mercado[_-]?pago(?![a-z])"],
+        "media": [r"(?<![a-z])mercado[_ -]?pago(?![a-z])"],
         "texto": [r"\bMercado ?Pago\b"],
     },
     "Nuvem Pago": {"forte": [r"nuvempago", r"nuvem-pago", r"pago\.nuvemshop"], "media": [r"(?<![a-z])nuvem[-_ ]?pago(?![a-z])"], "texto": [r"\bNuvem Pago\b"]},
@@ -79,7 +79,7 @@ GATEWAYS = {
     "PayPal": {"forte": [r"pag_peq\w*?(?:paypal)\.(?:png|gif|jpe?g|svg)", r"paypal\.com/sdk", r"paypalobjects\.com"], "media": [r"(?<![a-z])paypal(?![a-z])"], "texto": [r"\bPayPal\b"]},
     "Asaas": {"forte": [r"asaas\.com"], "media": [r"(?<![a-z])asaas(?![a-z])"], "texto": [r"\bAsaas\b"]},
     "Iugu": {"forte": [r"iugu\.com", r"js\.iugu"], "media": [r"(?<![a-z])iugu(?![a-z])"], "texto": [r"\bIugu\b"]},
-    "Vindi/Yapay": {"forte": [r"pag_peq\w*?(?:traycheckout|yapay|vindi)\.(?:png|gif|jpe?g|svg)", r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
+    "Vindi/Yapay": {"forte": [r"pag_peq(?!boleto)\w*?(?:traycheckout|yapay|vindi)\.(?:png|gif|jpe?g|svg)", r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
     "Appmax": {"forte": [r"appmax\.com\.br"], "media": [r"(?<![a-z])appmax(?![a-z])"], "texto": [r"\bAppmax\b"]},
     "PagHiper": {"forte": [r"paghiper\.com"], "media": [r"(?<![a-z])paghiper(?![a-z])"], "texto": [r"\bPagHiper\b"]},
     "Safrapay": {"forte": [r"safrapay"], "media": [r"(?<![a-z])safrapay(?![a-z])"], "texto": [r"\bSafrapay\b"]},
@@ -93,7 +93,12 @@ GATEWAYS = {
                           "media": [r"(?<![a-z])(?:gerencianet|efi-?bank|efi-?pay)(?![a-z])"],
                           "texto": [r"\b(?:Gerencianet|Efí Bank|Efí Pay)\b"]},
     "PicPay": {"forte": [r"ecommerce\.picpay\.com", r"appws\.picpay\.com"], "media": [r"(?<![a-z])picpay(?![a-z])"], "texto": [r"\bPicPay\b"]},
+    "iPag": {"forte": [r"api\.ipag\.com\.br", r"js\.ipag\.com\.br"], "media": [r"(?<![a-z])ipag(?![a-z])"], "texto": [r"\biPag\b"]},
 }
+
+# Trechos que a plataforma põe em TODA loja e que não indicam uso do gateway (removidos antes da análise):
+#   Nuvemshop: <meta name="nuvempay-logo" …nuvempago@2x.png> aparece até em lojas que usam Stone ou Mercado Pago.
+RUIDO_HTML = re.compile(r'<meta\s+name="nuvempay-logo"[^>]*>', re.I)
 
 # Todos os padrões de selo/logo juntos: filtro rápido antes de analisar o contexto de cada imagem.
 ANY_MEDIA = re.compile("|".join(f"(?:{p})" for sig in GATEWAYS.values() for p in sig["media"]))
@@ -122,6 +127,7 @@ WP_NAMESPACES = {
     "Stripe": r"stripe",
     "Efí (Gerencianet)": r"gerencianet|(?:^|[/_-])efi(?:pay|bank)?(?:[/_-]|$)",
     "PicPay": r"picpay",
+    "iPag": r"(?:^|[/_-])ipag",
 }
 
 # IDs das formas de pagamento ATIVAS no checkout do WooCommerce, lidas na API pública do carrinho
@@ -152,6 +158,7 @@ WC_PAYMENT_IDS = {
     "Stripe": r"stripe",
     "Efí (Gerencianet)": r"gerencianet|(?:^|[_-])efi(?:pay|bank)?(?:[_-]|$)",
     "PicPay": r"picpay",
+    "iPag": r"(?:^|[/_-])ipag",
 }
 
 # Contextos que tornam um match de "rede" falso positivo.

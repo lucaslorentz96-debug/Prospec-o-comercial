@@ -25,9 +25,10 @@ from urllib.parse import urlparse
 
 from . import signatures as S
 from .discover import NAO_LOJAS
+from .meios import COLUNAS as MEIOS
 
-COLS = ["site", "titulo", "nicho", "usa_alvo", "evidencia_alvo", "gateways", "plataforma", "emails", "telefones",
-        "whatsapp", "instagram", "cnpj", "status", "descricao", "url_final"]
+COLS = ["site", "titulo", "nicho", "usa_alvo", "evidencia_alvo", "gateways", *MEIOS, "plataforma", "emails",
+        "telefones", "whatsapp", "instagram", "cnpj", "status", "descricao", "url_final"]
 ROTULOS_ANTIGOS = {"(forte)": "(confirmado)", "(media)": "(confirmado)", "(fraca)": "(provável)"}
 
 
@@ -113,6 +114,25 @@ def legenda(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple[str, s
         ("gateways",
          "Todos os gateways/adquirentes achados no site. (confirmado) = mesma regra do \"sim\"; "
          "(provável) = mesma regra do \"provável\"."),
+        ("pix / cartao_credito / cartao_debito / boleto",
+         "Qual gateway faz cada meio de pagamento. Sem marca = visto na própria loja (formas ativas no checkout "
+         "do WooCommerce, janela de parcelas da Nuvemshop, selos \"Pix - Vindi\" da Tray). "
+         "(checkout) = o cliente é levado à página do gateway e escolhe lá (cartão, Pix ou boleto). "
+         "(provável) = deduzido (ex.: o site cita a Rede e a Rede é adquirente de cartão). Vazio = o site não mostra."),
+        ("cartao_parcelado",
+         "Gateway que processa o cartão parcelado (o mesmo do cartão de crédito) e as condições vistas no site: "
+         "\"até 12x sem juros\", \"até 12x (6x sem juros)\" = 12 parcelas, sem juros até a 6ª. As parcelas "
+         "dependem do preço do produto lido, então podem ser maiores em produtos mais caros."),
+        ("parcelado_sem_cartao",
+         "Pix parcelado / boleto parcelado / crediário: Pagaleve, Koin, Linha de Crédito do Mercado Pago…"),
+        ("outros_meios",
+         "PayPal, PicPay, carteiras (Google Pay, saldo PagBank), transferência, pagamento na entrega, pedido pelo "
+         "WhatsApp, orçamento…"),
+        ("adquirente própria",
+         "Na Tray, bandeiras de cartão SEM gateway no nome (\"Cartão Visa\" em vez de \"Cartão Visa - Vindi\") = "
+         "a loja contratou uma adquirente direto (Rede, Cielo, Getnet…). Se o site citar qual, aparece o nome dela."),
+        ("não identificado (…)",
+         "Plugin de pagamento que não conhecemos; entre parênteses, o código dele no checkout (dá para pesquisar)."),
         ("Por que 2 ou mais gateways?",
          "É comum: um adquirente para cartão (ex.: Rede, Cielo, Getnet) + outro para Pix/boleto (ex.: Mercado Pago, "
          "PagBank, Asaas) + botão PayPal ou Pix parcelado; plataformas como Tray e Nuvemshop também oferecem o "
@@ -198,7 +218,8 @@ def main(argv=None) -> Path:
                 site.hyperlink = site.value
                 site.font = Font(color="0563C1", underline="single")
         widths = {"site": 34, "titulo": 40, "evidencia_alvo": 70, "gateways": 45, "plataforma": 22, "emails": 34,
-                  "descricao": 50, "url_final": 34}
+                  "descricao": 50, "url_final": 34, "pix": 22, "cartao_credito": 24, "cartao_parcelado": 36,
+                  "cartao_debito": 18, "boleto": 20, "parcelado_sem_cartao": 24, "outros_meios": 28}
         for i, k in enumerate(cols, 1):
             ws.column_dimensions[get_column_letter(i)].width = widths.get(k, 16)
         ws.freeze_panes = "B2"

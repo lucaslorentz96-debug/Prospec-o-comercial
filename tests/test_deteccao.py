@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from prospector import meios as M  # noqa: E402
 from prospector.nichos import NichoMatcher  # noqa: E402
 from prospector.scraper import Result, analyze_html, classify  # noqa: E402
 
@@ -100,6 +101,86 @@ def test_checkout_vazio_nao_muda_nada():
     res._wc = []
     classify(res, "Rede")
     assert res.usa_alvo == "sim"
+
+
+# ---------- qual gateway faz cada meio de pagamento (Pix, cartão, parcelado…) ----------
+
+def _meios(paginas=(), wc=None) -> Result:
+    res = Result(site="https://loja.com.br/")
+    for h in paginas:
+        analyze_html(h, "https://loja.com.br/", res)
+    if wc is not None:
+        res._wc = wc
+    classify(res, "Rede")
+    return res
+
+
+def test_checkout_woocommerce_separa_cartao_e_pix():
+    # caso shoplaverti: cartão pela Rede, Pix e boleto pelo Mercado Pago
+    res = _meios(wc=["virtuaria_erede_credit", "woo-mercado-pago-pix", "woo-mercado-pago-ticket", "bacs"])
+    assert res.cartao_credito == "Rede" and res.cartao_parcelado == "Rede"
+    assert res.pix == "Mercado Pago" and res.boleto == "Mercado Pago"
+    assert res.outros_meios == "Transferência bancária"
+
+
+def test_checkout_redirecionado_debito_e_parcelado_sem_cartao():
+    res = _meios(wc=["woo-mercado-pago-basic", "woo-mercado-pago-credits", "wc_piggly_pix_gateway", "rede_debit",
+                     "loja5_woo_novo_erede"])
+    assert res.cartao_credito == "Rede; Mercado Pago (checkout)"
+    assert res.pix == "Pix manual (Piggly); Mercado Pago (checkout)"
+    assert res.cartao_debito == "Rede"
+    assert res.parcelado_sem_cartao == "Mercado Pago (Linha de Crédito)"
+
+
+def test_janela_de_parcelas_da_nuvemshop():
+    html = r"""<div id="installments-modal">
+      <ul><li class="js-installments-gw-tab tab active" data-code="iPag Pagamentos Digitais">iPag</li>
+          <li class="js-installments-gw-tab tab" data-code="Stone">Stone</li></ul>
+      <div id="installment_ipag-pagamentos-digitais" class="js-gw-tab-pane">
+        <div class="js-payment-method-title js-payment-method-title-credit_card">Cartões de crédito</div></div>
+      <div id="installment_stone" class="js-gw-tab-pane">
+        <div class="js-payment-method-title js-payment-method-title-pix">Pix</div></div></div>
+    <script>var v = {"installments_data":"{\"iPag Pagamentos Digitais\":{\"1\":{\"without_interests\":true},\"2\":{\"without_interests\":true},\"3\":{\"without_interests\":false}}}"};</script>"""
+    res = _meios([html])
+    assert res.cartao_credito == "iPag" and res.pix == "Stone" and res.boleto == ""
+    assert res.cartao_parcelado == "iPag — até 3x (2x sem juros)"
+    assert "iPag (confirmado)" in res.gateways and "Stone (confirmado)" in res.gateways
+
+
+def test_logo_do_nuvem_pago_no_cabecalho_nao_conta():
+    # a Nuvemshop põe esse <meta> em todas as lojas, até nas que usam Stone ou Mercado Pago
+    res = _meios(['<meta name="nuvempay-logo" content="//d26.cloudfront.net/logos/payment/nuvempago@2x.png" />'])
+    assert "Nuvem Pago" not in res.gateways
+
+
+def test_selos_da_tray_com_gateway_no_nome():
+    html = """<footer><ul class="payment-list">
+      <li class="payment-form"><img data-src="https://images.tcdn.com.br/f/pag_peqpix.png" alt="Pix - Mercado Pago"></li>
+      <li class="payment-form"><img data-src="https://images.tcdn.com.br/f/pag_peqboletotraycheckout.png"
+          alt="Boleto - Mercado Pago"></li>
+      <li class="payment-form"><img data-src="https://images.tcdn.com.br/f/pag_peqcartaovisa.png" alt="Cartão Visa"></li>
+    </ul></footer><p>Segurança: Transações processadas pela Rede.</p><p>ou 12x de R$ 1.234,56 sem juros</p>"""
+    res = _meios([html])
+    assert res.pix == "Mercado Pago" and res.boleto == "Mercado Pago"
+    assert res.cartao_credito == "Rede (provável)"  # bandeira sem gateway = adquirente própria; o site cita a Rede
+    assert res.cartao_parcelado == "Rede (provável) — até 12x sem juros"
+    assert "Vindi" not in res.gateways  # o ícone de boleto da Tray é o mesmo para qualquer gateway
+
+
+def test_parcelas_no_texto():
+    assert M.parcelas_texto("ou 12x de R$ 9,90 sem juros") == (12, 12)
+    assert M.parcelas_texto("Parcele em até 10x no cartão") == (10, 0)
+    assert M.parcelas_texto("2x sem juros (parcela mínima R$ 50) ou até 6x com juros") == (6, 2)
+    assert M.parcelas_texto("R$ 95,00 no Pix ou 12x de R$ 9,00 sem juros") == (12, 12)
+    assert M.parcelas_texto("Pix parcelado em até 12x") == (0, 0)
+    assert M.parcelas_texto("ou 3x no Pix") == (0, 0)
+
+
+def test_frases_ligam_meio_e_gateway():
+    res = _meios(["<p>Pagamento seguro: Pix via Mercado Pago e cartão de crédito processado pela Rede.</p>"
+                  '<footer class="pagamento"><img src="/b/mercadopago.png" alt="Mercado Pago"></footer>'])
+    assert res.pix == "Mercado Pago (provável)"
+    assert res.cartao_credito == "Rede (provável)"
 
 
 # ---------- nicho pelo conteúdo ----------

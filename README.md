@@ -1,8 +1,10 @@
 # Prospecção de lojas por nicho e gateway de pagamento
 
 Acha lojas virtuais de um nicho (suplementos, pet, moda… ou qualquer nicho) e mostra **qual gateway/adquirente**
-cada uma usa (Rede, Cielo, Getnet, Stone, Pagar.me, Mercado Pago…), a **plataforma** e os **contatos** (e-mail,
-telefone, WhatsApp, Instagram, CNPJ). O resultado sai numa planilha Excel.
+cada uma usa (Rede, Cielo, Getnet, Stone, Pagar.me, Mercado Pago…) e **para qual meio de pagamento**: Pix,
+cartão de crédito, cartão parcelado (com as condições, ex.: "até 12x sem juros"), débito, boleto e Pix/boleto
+parcelado. Mostra também a **plataforma** e os **contatos** (e-mail, telefone, WhatsApp, Instagram, CNPJ).
+O resultado sai numa planilha Excel.
 
 ## Como usar (Windows)
 
@@ -46,6 +48,28 @@ Velocidade: cerca de 200 sites por minuto (lojas fora do nicho são checadas só
 
 A coluna `evidencia_alvo` mostra a prova, com o endereço da página.
 
+### Qual gateway faz o Pix, o cartão, o parcelado…
+
+Cada meio tem sua coluna: `pix`, `cartao_credito`, `cartao_parcelado`, `cartao_debito`, `boleto`,
+`parcelado_sem_cartao` (Pix/boleto parcelado) e `outros_meios` (PayPal, transferência…). Exemplo:
+
+| site | pix | cartao_credito | cartao_parcelado | boleto |
+|---|---|---|---|---|
+| shoplaverti.com.br | Mercado Pago | Rede | Rede — até 4x sem juros | |
+| lojascasadocolono.com.br | Stone | iPag | iPag — até 12x sem juros | |
+| lojahospitalar.com.br | Mercado Pago | adquirente própria (provável) | … — até 6x sem juros | Mercado Pago |
+
+- **sem marca** = visto na própria loja:
+  - WooCommerce: formas de pagamento ativas no checkout (ex.: `rede_credit`, `woo-mercado-pago-pix`);
+  - Nuvemshop: a janela "meios de pagamento" da página de produto, com uma aba por gateway;
+  - Tray: os selos "Pix - Vindi", "Cartão de Crédito - Mercado Pago" e a tabela de parcelas do produto.
+- **(checkout)** = o cliente vai para a página do gateway e escolhe lá (ex.: Checkout Pro do Mercado Pago).
+- **(provável)** = deduzido. Exemplos: o site diz "Pix via Mercado Pago"; a Rede aparece no site e é adquirente
+  de cartão; ou a loja só tem um gateway.
+- **adquirente própria** = na Tray, bandeiras de cartão sem gateway no nome: a loja contratou uma adquirente
+  direto (Rede, Cielo, Getnet…). É um bom sinal para quem vende adquirência.
+- **vazio** = o site não mostra (muitas lojas só revelam isso dentro do checkout).
+
 ### Por que um site tem 2 ou mais gateways?
 
 É normal. Muitas lojas usam:
@@ -66,9 +90,10 @@ instalados (aparecem como "provável").
 - A Rede é minoria nas lojas virtuais: a maioria usa intermediadores (Mercado Pago, PagBank, Pagar.me…).
   Para achar mais lojas com Rede, verifique **mais sites** (opção automática completa ou busca ampla).
 - Muitas lojas só mostram a adquirente dentro do checkout; quando não há sinal público, não dá para descobrir.
-- O robô respeita `robots.txt`, lê no máximo 4 páginas por loja e, em lojas WordPress, só as APIs públicas que o
-  próprio site usa (`/wp-json/` e o carrinho vazio). Rodar da sua conexão normal (não de servidor em nuvem)
-  reduz os bloqueios.
+- O robô respeita `robots.txt` e lê no máximo 5 páginas por loja: a inicial, páginas de pagamento ou
+  institucionais e 1 produto. Também consulta o que o próprio site já usa: nas lojas WordPress, `/wp-json/` e o
+  carrinho vazio; na Tray, a tabela "Formas de pagamento" do produto. Rodar da sua conexão normal (não de
+  servidor em nuvem) reduz os bloqueios.
 - Para a abordagem comercial, siga a LGPD (legítimo interesse e opção de descadastro).
 
 ## Resultados já prontos (varreduras de exemplo)
@@ -109,4 +134,5 @@ python tests/test_deteccao.py
 - **`compilar`**: `--nicho` separa "do nicho" e "outros nichos"; `--so-alvo` deixa só as abas do gateway.
 - **Outras fontes do `discover`**: `tranco`, `busca` (precisa de chave de API de buscador) e `urlscan`.
 - **Onde editar**: nichos e palavras ficam em `prospector/nichos.py`; gateways e assinaturas, em
-  `prospector/signatures.py`.
+  `prospector/signatures.py`; a separação por meio de pagamento (Pix, cartão, parcelas…), em
+  `prospector/meios.py`.
