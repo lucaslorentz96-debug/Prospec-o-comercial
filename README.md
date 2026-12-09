@@ -6,8 +6,10 @@ Pago…) e **para qual meio de pagamento**: Pix, cartão de crédito, cartão pa
 12x sem juros"), débito, boleto e Pix/boleto parcelado. Mostra também a **plataforma** e os **contatos** (e-mail,
 telefone, WhatsApp, Instagram, CNPJ). O resultado sai numa planilha Excel.
 
-Exemplo: digite **monitor**, depois **REDE**, e a planilha traz a aba **"Rede - monitor"**: as lojas que aceitam
-Rede e vendem monitor, com links de exemplo dos produtos.
+Funciona para **todos os gateways** (são 28: Rede, Cielo, Getnet, Stone, Pagar.me, PagBank, Mercado Pago, Vindi,
+Asaas…). Exemplo: digite **monitor** e aperte Enter na pergunta do gateway. A planilha traz a aba **Resumo**
+(quantas lojas usam cada gateway) e **uma aba para cada gateway** com as lojas que vendem monitor e os links dos
+produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai como **"Rede - monitor"**.
 
 ## Como usar (Windows)
 
@@ -19,8 +21,8 @@ Rede e vendem monitor, com links de exemplo dos produtos.
      - **por nicho** (suplementos, pet… ou suas palavras, ex.: `racao,petshop`);
      - **todas as lojas**;
      - **reabrir no navegador** os sites que bloquearam o robô numa varredura anterior;
-   - **gateway** que a loja deve usar: digite o número ou o nome (ex.: `REDE`). Na busca por produto também dá
-     para escolher **qualquer gateway** (a planilha mostra qual cada loja usa);
+   - **gateway**: só Enter = **todos** (a planilha sai com uma aba para cada gateway); ou digite o número ou o
+     nome de um só (ex.: `REDE`, `cielo`, `pagbank`);
    - **de onde vêm as lojas**:
      - **Automática** (recomendado): sites com o nicho no nome **+ lojas e distribuidoras em geral**
        (~25 mil sites com loja, store, shop, distribuidora, atacado… no nome). O nicho de cada uma é confirmado
@@ -35,7 +37,7 @@ Rede e vendem monitor, com links de exemplo dos produtos.
 A primeira execução instala as dependências e baixa a lista de sites (precisa de internet).
 Velocidade: cerca de 200 sites por minuto (lojas fora do nicho são checadas só pela página inicial).
 
-## Busca por produto (ex.: monitor + Rede)
+## Busca por produto (ex.: monitor)
 
 Para cada loja, o robô confere se ela vende o produto, sem baixar o catálogo inteiro:
 
@@ -45,11 +47,13 @@ Para cada loja, o robô confere se ela vende o produto, sem baixar o catálogo i
 4. sem mapa do site: a caixa de busca da loja, quando o site permite robôs nela.
 
 `monitor` também acha "monitores", "Monitor Gamer LG" e `/monitor-lg-24-ips`. Já "monitoramento" não conta. Para
-achar mais de um produto, separe por vírgula: `monitor, notebook`. Com um gateway escolhido (ex.: Rede), o produto
-só é conferido nas lojas que usam esse gateway, o que deixa a busca rápida.
+achar mais de um produto, separe por vírgula: `monitor, notebook`. Com todos os gateways, o produto é conferido
+em todas as lojas. Com um gateway só (ex.: Rede), apenas nas lojas que usam esse gateway, o que deixa a busca
+mais rápida.
 
-As lojas que já apareceram com o gateway em varreduras anteriores são verificadas primeiro, depois os sites com
-a palavra no nome (ex.: `lojademonitores.com.br`) e depois as lojas em geral.
+As lojas que já apareceram com gateway identificado em varreduras anteriores (ou com o gateway escolhido) são
+verificadas primeiro, depois os sites com a palavra no nome (ex.: `lojademonitores.com.br`) e depois as lojas em
+geral.
 
 Colunas novas:
 
@@ -84,30 +88,39 @@ trocar de IP para enganar o site. O navegador se apresenta como "controlado por 
 sites recusam até assim e continuam em **Verificar manualmente**. Nesse caso, abra o site no seu navegador normal.
 
 Para reabrir os bloqueados de uma varredura que já terminou, escolha **"Reabrir no navegador…"** na primeira
-pergunta do assistente. Funciona também com a planilha de exemplo `resultados/prospeccao_rede.xlsx`.
+pergunta do assistente. Funciona também com a planilha de exemplo `resultados/prospeccao_todos_gateways.xlsx`.
 
 ## A planilha
 
+Com **todos os gateways** (o padrão):
+
 | Aba | O que tem |
 |---|---|
-| **Rede - monitor** (gateway - produto) | lojas que usam o gateway e vendem o produto, com exemplos e links |
-| **Rede - suplementos** (gateway - nicho) | lojas do nicho que usam o gateway — verde = sim, amarelo = provável |
-| **Rede - outros nichos** | lojas com o gateway que não são do nicho: prospects extras que a varredura achou |
+| **Resumo** | quantas lojas usam cada gateway; clique no nome do gateway para abrir a aba dele |
+| **Rede**, **Cielo**, **Getnet**, **Mercado Pago**… | uma aba para cada gateway, com as lojas que usam ele. A coluna `uso` diz se é confirmado (verde) ou provável (amarelo). Na busca por produto, só as lojas que vendem o produto; no nicho, só as do nicho |
+| **monitor** (o produto) | todas as lojas que vendem o produto, com o gateway de cada uma |
+| **conferir monitor** | lojas com gateway que não deixam conferir se vendem o produto |
+| **Outros nichos** | lojas com gateway que não são do nicho: prospects extras que a varredura achou |
+| **Gateway identificado** | todas as lojas com algum gateway confirmado, numa aba só |
 | **Verificar manualmente** | sites que bloquearam o robô e o navegador — clique no site e olhe as formas de pagamento no rodapé |
 | **Legenda** | o que significa cada coluna e cada rótulo |
 
-### "sim" e "provável" (antes: forte / média / fraca)
+Escolhendo **um gateway só** (ex.: Rede), as abas principais viram **Rede - monitor**, **Rede - suplementos** e
+**Rede - outros nichos**, e as colunas `usa_alvo` e `evidencia_alvo` mostram a prova daquele gateway, com o
+endereço da página.
 
-- **sim / confirmado** — achamos prova técnica ou visual:
-  - a Rede é **forma de pagamento ativa no checkout** (lojas WooCommerce: lido na API pública do carrinho);
-  - plugin ou script da Rede no site (ex.: `woo-rede`, `loja5-woo-novo-erede`, API `userede.com.br`);
-  - **logo da Rede na área "Formas de pagamento"** (como no rodapé da windistribuidora);
-  - frase explícita ("transações processadas pela Rede").
+### "confirmado" e "provável"
+
+- **confirmado** (ou `sim`) — achamos prova técnica ou visual:
+  - o gateway é **forma de pagamento ativa no checkout** (lojas WooCommerce: lido na API pública do carrinho;
+    Nuvemshop: a janela de meios de pagamento);
+  - plugin ou script do gateway no site (ex.: `woo-rede`, `woo-mercado-pago`, `pagarme`, `cielo`, API
+    `userede.com.br`);
+  - **logo do gateway na área "Formas de pagamento"** (como no rodapé da windistribuidora);
+  - frase explícita ("transações processadas pela Cielo").
 - **provável** — indício que vale conferir:
-  - o nome "Rede" no texto perto de palavras de pagamento;
-  - plugin da Rede instalado, mas que não aparece entre as formas de pagamento ativas (pode estar desativado).
-
-A coluna `evidencia_alvo` mostra a prova, com o endereço da página.
+  - o nome do gateway no texto perto de palavras de pagamento;
+  - plugin instalado, mas que não aparece entre as formas de pagamento ativas (pode estar desativado).
 
 ### Qual gateway faz o Pix, o cartão, o parcelado…
 
@@ -148,8 +161,9 @@ instalados (aparecem como "provável").
   navegador ligado, você clica na verificação e o programa lê a loja. Sem ele, elas vão para **Verificar
   manualmente**. As plataformas com integração nativa com a Rede (Wbuy, Tray, iSET, Webstore, Fastcommerce) vêm
   primeiro nessa aba.
-- A Rede é minoria nas lojas virtuais: a maioria usa intermediadores (Mercado Pago, PagBank, Pagar.me…).
-  Para achar mais lojas com Rede, verifique **mais sites** (opção automática completa ou busca ampla).
+- Adquirentes como Rede, Cielo e Getnet são minoria nas lojas virtuais: a maioria usa intermediadores (Mercado
+  Pago, PagBank, Pagar.me, Vindi…). Para achar mais lojas com um adquirente, verifique **mais sites** (opção
+  automática completa ou busca ampla).
 - Muitas lojas só mostram a adquirente dentro do checkout; quando não há sinal público, não dá para descobrir.
 - O robô respeita `robots.txt` e lê no máximo 5 páginas por loja: a inicial, páginas de pagamento ou
   institucionais e 1 produto. Também consulta o que o próprio site já usa: nas lojas WordPress, `/wp-json/` e o
@@ -161,10 +175,10 @@ instalados (aparecem como "provável").
 
 | Arquivo | O que tem |
 |---|---|
-| `resultados/suplementos_rede.xlsx` | suplementos + distribuidoras/atacados (2.858 sites verificados) |
-| `resultados/prospeccao_rede.xlsx` | todas as varreduras feitas até agora (~12,6 mil sites; 4,7 mil com gateway identificado; 40 com Rede), com todos os gateways e o gateway de cada meio (Pix, cartão, parcelado, boleto…) |
-| `resultados/lojas_com_rede.csv` | só as lojas com Rede (32 confirmadas e 8 prováveis) |
-| `resultados/exemplo_rede_monitor.xlsx` | exemplo da busca por produto: lojas com Rede que vendem monitor |
+| `resultados/prospeccao_todos_gateways.xlsx` | todas as varreduras feitas até agora (~12,6 mil sites; ~4,7 mil com gateway identificado): Resumo + uma aba para cada gateway, com o gateway de cada meio (Pix, cartão, parcelado, boleto…) |
+| `resultados/suplementos_todos_gateways.xlsx` | suplementos + distribuidoras/atacados (2.858 sites verificados), uma aba para cada gateway |
+| `resultados/lojas_por_gateway.csv` | uma linha por loja e gateway: filtre a coluna `gateway` (ex.: Rede, Cielo, Getnet) |
+| `resultados/exemplo_monitor_todos_gateways.xlsx` | exemplo da busca por produto: lojas que vendem monitor, uma aba para cada gateway |
 | `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
 ## Uso avançado (linha de comando)
@@ -178,19 +192,23 @@ python -m prospector.discover crux --nicho suplementos --amplo --limite 50000 -o
 ```
 
 ```bash
-python -m prospector.scraper sites.txt --nicho suplementos --alvo Rede --so-lojas -o resultados/varredura
+python -m prospector.scraper sites.txt --nicho suplementos --so-lojas -o resultados/varredura
 ```
 
 ```bash
-python -m prospector.scraper sites.txt --produto monitor --alvo Rede --so-lojas --navegador -o resultados/monitor
+python -m prospector.scraper sites.txt --produto monitor --so-lojas --navegador -o resultados/monitor
 ```
 
 ```bash
-python -m prospector.navegador resultados/prospeccao_rede.xlsx --alvo Rede -o resultados/bloqueados
+python -m prospector.scraper sites.txt --produto monitor --alvo Cielo --so-lojas -o resultados/monitor_cielo
 ```
 
 ```bash
-python -m prospector.compilar resultados/varredura.json -o resultados/planilha.xlsx --alvo Rede --nicho suplementos
+python -m prospector.navegador resultados/prospeccao_todos_gateways.xlsx -o resultados/bloqueados
+```
+
+```bash
+python -m prospector.compilar resultados/varredura.json -o resultados/planilha.xlsx --nicho suplementos
 ```
 
 ```bash
@@ -199,14 +217,15 @@ python tests/test_deteccao.py
 
 - **`discover crux`**: sem `--nicho` lista lojas de qualquer nicho; `--amplo` inclui os demais sites;
   `--meses 2` junta os meses mais recentes da lista; a lista baixada fica em `dados/`.
-- **`scraper`**: `--alvo` (ou `todos`), `--nicho`, `--produto`, `--produto-quando alvo|todos`, `--so-lojas`,
-  `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`, `--formatos csv,xlsx,json`, `--sem-repetir` (sem 2ª
-  tentativa), `--navegador`, `--navegador-oculto`, `--navegador-espera 90`,
-  `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado).
+- **`scraper`**: `--alvo` (padrão `todos`; ou um gateway, ex.: `Rede`), `--nicho`, `--produto`,
+  `--produto-quando alvo|todos`, `--so-lojas`, `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`,
+  `--formatos csv,xlsx,json`, `--sem-repetir` (sem 2ª tentativa), `--navegador`, `--navegador-oculto`,
+  `--navegador-espera 90`, `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado).
 - **`navegador`**: reabre os bloqueados de um `.json`, de uma planilha (aba "Verificar manualmente") ou de uma
-  lista `.txt`; `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
-- **`compilar`**: `--nicho` separa "do nicho" e "outros nichos"; `--produto` cria a aba "gateway - produto";
-  `--so-alvo` deixa só as abas do gateway.
+  lista `.txt`; `--alvo`, `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
+- **`compilar`**: sem `--alvo`, cria o Resumo e uma aba para cada gateway; com `--alvo Rede`, as abas
+  "Rede - …"; `--nicho` separa "do nicho" e "outros nichos"; `--produto` filtra quem vende o produto;
+  `--so-alvo` deixa só as abas principais e "Verificar manualmente".
 - **Outras fontes do `discover`**: `tranco`, `busca` (precisa de chave de API de buscador) e `urlscan`.
 - **Onde editar**: nichos e palavras ficam em `prospector/nichos.py`; gateways e assinaturas, em
   `prospector/signatures.py`; a separação por meio de pagamento (Pix, cartão, parcelas…), em

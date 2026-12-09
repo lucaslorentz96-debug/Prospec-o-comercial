@@ -12,8 +12,9 @@ Como funciona:
   - respeita o robots.txt.
 
 Uso (normalmente o assistente faz isso sozinho):
-    python -m prospector.navegador resultados/x/varredura.json -o resultados/x/navegador --alvo Rede
-    python -m prospector.navegador resultados/prospeccao_rede.xlsx -o resultados/bloqueados_navegador
+    python -m prospector.navegador resultados/x/varredura.json -o resultados/x/navegador
+    python -m prospector.navegador resultados/prospeccao_todos_gateways.xlsx -o resultados/bloqueados_navegador
+    python -m prospector.navegador resultados/x/varredura.json --alvo Getnet   (destaca um gateway)
     python -m prospector.navegador lista.txt --oculto        (sem janela; quem pedir clique é pulado)
 """
 from __future__ import annotations
@@ -414,10 +415,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("entrada", help="varredura .json, planilha .xlsx (aba Verificar manualmente) ou lista .txt")
     ap.add_argument("-o", "--saida", default="resultados/navegador", help="prefixo dos arquivos de saída")
-    ap.add_argument("--alvo", default="Rede")
+    ap.add_argument("--alvo", default="todos", help="gateway procurado (ex.: Rede) ou todos (padrão)")
     ap.add_argument("--nicho")
     ap.add_argument("--produto", help="palavra-chave de produto (ex.: monitor)")
-    ap.add_argument("--produto-quando", choices=("alvo", "todos"), default="alvo")
+    ap.add_argument("--produto-quando", choices=("alvo", "todos"), default=None,
+                    help="conferir o produto só nas lojas com o gateway-alvo ou em todas (padrão com --alvo todos)")
     ap.add_argument("--oculto", action="store_true", help="sem janela (sites que pedirem clique são pulados)")
     ap.add_argument("--espera", type=int, default=90, help="segundos esperando você clicar na verificação")
     ap.add_argument("--limite", type=int, help="no máximo N sites")
@@ -425,6 +427,12 @@ def main(argv=None):
     ap.add_argument("--executavel", help="caminho de outro navegador Chromium")
     ap.add_argument("--formatos", default="csv,xlsx,json")
     a = ap.parse_args(argv)
+    todos = a.alvo.lower() in SC.TODOS
+    if todos:
+        a.alvo = "todos"
+    elif a.alvo not in S.GATEWAYS:
+        ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)} ou todos")
+    quando = a.produto_quando or ("todos" if todos else "alvo")
     sites = sites_bloqueados(a.entrada)[: a.limite] if a.limite else sites_bloqueados(a.entrada)
     if not sites:
         print("Nenhum site bloqueado nessa entrada.", file=sys.stderr)
@@ -444,7 +452,7 @@ def main(argv=None):
         extra = f" | {r.gateways}" if r.gateways else ""
         print(f"  [{i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
 
-    res = reler(sites, a.alvo, nicho, produto, a.produto_quando, visivel=not a.oculto, espera_humano=a.espera,
+    res = reler(sites, a.alvo, nicho, produto, quando, visivel=not a.oculto, espera_humano=a.espera,
                 ao_resultado=mostra, canal=a.canal, executavel=a.executavel)
     SC.write_outputs(res, a.saida, tuple(x for x in a.formatos.split(",") if x))
     ok = sum(r.status == "ok" for r in res)

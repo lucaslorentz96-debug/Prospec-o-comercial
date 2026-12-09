@@ -165,7 +165,8 @@ def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list
             from openpyxl import load_workbook
 
             wb = load_workbook(arq, read_only=True)
-            for aba in ("Gateway identificado", alvo or ""):
+            nome_aba = re.sub(r"[\[\]:*?/\\]", " ", alvo or "").strip()[:31]  # aba "PagSeguro PagBank"
+            for aba in dict.fromkeys(("Gateway identificado", alvo or "", nome_aba)):
                 if aba in wb.sheetnames:
                     it = wb[aba].iter_rows(values_only=True)
                     cab = [str(c or "") for c in next(it, [])]

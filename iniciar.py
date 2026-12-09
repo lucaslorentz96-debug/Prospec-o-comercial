@@ -19,7 +19,8 @@ from prospector.nichos import NICHOS, NichoMatcher
 from prospector.produto import Produto
 
 PASTA = Path(__file__).resolve().parent
-QUALQUER = "Qualquer gateway (mostra qual cada loja usa)"
+TODOS_GW = "Todos os gateways (a planilha sai com uma aba para cada gateway)"
+SINONIMOS_TODOS = ("todos", "todas", "tudo", "qualquer")
 
 
 class Cancelado(Exception):
@@ -43,7 +44,8 @@ def _chave(s: str) -> str:
 
 
 def escolher(titulo: str, opcoes: list[str], padrao: int = 1, livre: str | None = None,
-             por_nome: bool = False) -> str:
+             por_nome: bool = False, sinonimos: dict[str, str] | None = None) -> str:
+    """sinonimos: começo do nome digitado → opção (ex.: "todas" → "Todos os gateways…")."""
     print(f"\n{titulo}")
     for i, op in enumerate(opcoes, 1):
         print(f"  {i:>2}) {op}")
@@ -58,6 +60,10 @@ def escolher(titulo: str, opcoes: list[str], padrao: int = 1, livre: str | None 
             return ""
         if por_nome and r and not r.isdigit():
             k = _chave(r)
+            sin = [op for s, op in (sinonimos or {}).items() if k.startswith(s)]
+            if sin:
+                print(f"  → {sin[0]}")
+                return sin[0]
             achou = ([op for op in opcoes if _chave(op) == k] or [op for op in opcoes if _chave(op).startswith(k)]
                      or [op for op in opcoes if k in _chave(op)])
             if len(achou) == 1:
@@ -111,11 +117,16 @@ def pedir_produto() -> Produto:
             print("  Digite pelo menos uma palavra.")
 
 
-def escolher_gateway(com_qualquer: bool) -> str:
-    gateways = list(S.GATEWAYS) + ([QUALQUER] if com_qualquer else [])
-    alvo = escolher("Qual gateway/adquirente a loja deve usar? Digite o número ou o nome (ex.: Rede)", gateways,
-                    padrao=gateways.index("Rede") + 1, por_nome=True)
-    return "todos" if alvo == QUALQUER else alvo
+def escolher_gateway() -> str:
+    opcoes = [TODOS_GW] + list(S.GATEWAYS)
+    alvo = escolher("Qual gateway/adquirente? Enter = todos. Ou digite o número ou o nome (ex.: Rede, Cielo, "
+                    "Getnet, Stone)", opcoes, padrao=1, por_nome=True,
+                    sinonimos={s: TODOS_GW for s in SINONIMOS_TODOS})
+    return "todos" if alvo == TODOS_GW else alvo
+
+
+def _alvo_slug(alvo: str) -> str:
+    return "todos_gateways" if alvo == "todos" else _slug(alvo).replace("_", "")
 
 
 def _sem_repetidos(listas: list[list[str]]) -> list[list[str]]:
@@ -153,7 +164,7 @@ def reabrir_bloqueados():
         return
     escolha = escolher("Qual varredura?", [o[0] for o in opcoes])
     _, fonte, n = next(o for o in opcoes if o[0] == escolha)
-    alvo = escolher_gateway(com_qualquer=True)
+    alvo = escolher_gateway()
     txt = perguntar("\nProduto para conferir (ex.: monitor). Só Enter = nenhum")
     produto = Produto(txt) if txt.strip() else None
     limite = perguntar(f"Quantos dos {n} sites abrir? (~{_tempo(n, 6)} se nenhum pedir verificação)", str(n))
@@ -174,7 +185,8 @@ def reabrir_bloqueados():
         args += ["--produto", produto.texto, "--produto-quando", "todos" if alvo == "todos" else "alvo"]
     NV.main(args)
     jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(saida) + ".json"]
-    planilha = pasta / f"prospeccao_{_slug(produto.texto if produto else pasta.name)}_{_slug(alvo)}_navegador.xlsx"
+    sobre = _slug(produto.texto if produto else pasta.name)
+    planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
     pl_args = jsons + ["-o", str(planilha), "--alvo", alvo]
     if produto:
         pl_args += ["--produto", produto.texto]
@@ -213,8 +225,8 @@ def main():
                 print("Nenhuma palavra informada. Saindo.")
                 return
 
-    # 2) Gateway
-    alvo = escolher_gateway(com_qualquer=produto is not None)
+    # 2) Gateway (padrão: todos — uma aba para cada gateway na planilha)
+    alvo = escolher_gateway()
     todos = alvo == "todos"
     ritmo = SITES_POR_MINUTO // 2 if (produto and todos) else SITES_POR_MINUTO
 
@@ -225,8 +237,8 @@ def main():
         "Minha própria lista (.txt com um site por linha)",
     ]
     fonte = escolher("De onde vêm as lojas?", fontes)
-    nome = _slug(produto.texto if produto else (nicho or "todas"))
-    alvo_slug = _slug(alvo).replace("_", "")
+    nome = _slug(produto.texto if produto else (nicho or "todas_lojas"))
+    alvo_slug = _alvo_slug(alvo)
     pasta = PASTA / "resultados" / f"{nome}_{alvo_slug}_{datetime.date.today():%Y%m%d}"
     pasta.mkdir(parents=True, exist_ok=True)
     lista = pasta / "sites.txt"
@@ -311,10 +323,14 @@ def main():
     planilha = compilar.main(args_planilha)
     print("\n" + "=" * 64)
     print(f"  PRONTO! Planilha: {planilha}")
-    if produto and not todos:
-        print(f"  Aba \"{alvo} - {produto.texto}\": lojas com {alvo} que vendem {produto.texto}.")
+    if todos:
+        quem = f" que vendem {produto.texto}" if produto else (" do nicho" if nicho else "")
+        print(f"  Aba \"Resumo\": quantas lojas{quem} usam cada gateway (clique para abrir a aba dele).")
+        print("  Uma aba para cada gateway (Rede, Cielo, Getnet, Mercado Pago…), com as lojas que usam ele.")
+        if produto:
+            print(f"  Aba \"{produto.texto}\": todas as lojas que vendem {produto.texto}, com o gateway de cada uma.")
     elif produto:
-        print(f"  Aba \"{produto.texto}\": lojas que vendem {produto.texto}, com o gateway de cada uma.")
+        print(f"  Aba \"{alvo} - {produto.texto}\": lojas com {alvo} que vendem {produto.texto}.")
     else:
         print("  Abas: lojas com o gateway" + (" (no nicho e em outros nichos)" if nicho else "")
               + ", sites para verificar no navegador e Legenda.")

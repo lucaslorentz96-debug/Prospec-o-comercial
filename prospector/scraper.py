@@ -1,9 +1,10 @@
-"""Scraper de prospecção: detecta adquirente/gateway (ex.: Rede) e para qual meio de pagamento (Pix, cartão,
-parcelado, boleto…), plataforma, nicho e contatos de lojas virtuais.
+"""Scraper de prospecção: detecta adquirente/gateway (Rede, Cielo, Getnet, Stone, Pagar.me, Mercado Pago…) e
+para qual meio de pagamento (Pix, cartão, parcelado, boleto…), plataforma, nicho e contatos de lojas virtuais.
 
 Uso:
-    python -m prospector.scraper sites.txt -o resultados/prospeccao
-    python -m prospector.scraper sites.txt --nicho suplementos --alvo Rede --so-lojas
+    python -m prospector.scraper sites.txt -o resultados/prospeccao          (todos os gateways)
+    python -m prospector.scraper sites.txt --nicho suplementos --so-lojas
+    python -m prospector.scraper sites.txt --alvo Cielo --so-lojas          (destaca um gateway)
     python -m prospector.scraper https://loja1.com.br https://loja2.com.br
 
 Regras de boa conduta embutidas:
@@ -793,9 +794,11 @@ class Tela:
         self.todos = a.alvo.lower() in TODOS
 
     def interessa(self, r: Result) -> bool:
-        if self.produto is not None and r.vende_produto not in ("sim", "provavel"):
-            return False
-        return self.todos or r.usa_alvo != "nao"
+        if self.produto is not None:
+            return r.vende_produto in ("sim", "provavel") and (self.todos or r.usa_alvo != "nao")
+        if self.todos:  # todos os gateways: lojas com gateway confirmado (no nicho, se houver)
+            return "(confirmado)" in r.gateways and (self.nicho is None or bool(r.nicho))
+        return r.usa_alvo != "nao"
 
     def linha(self, r: Result):
         a = self.a
@@ -819,6 +822,9 @@ class Tela:
         if not self.todos:
             partes.append(f"{a.alvo} confirmada: {sum(x.usa_alvo == 'sim' for x in results)}  "
                           f"provável: {sum(x.usa_alvo == 'provavel' for x in results)}")
+        elif self.produto is None:
+            partes.append("lojas com gateway identificado" + (" no nicho" if self.nicho is not None else "")
+                          + f": {sum(self.interessa(x) for x in results)}")
         if self.produto is not None:
             partes.append(f"com {self.produto.texto}"
                           + ("" if self.todos else f" e {a.alvo}")
@@ -832,7 +838,8 @@ def main(argv=None, ao_salvar=None):
     ap.add_argument("entradas", nargs="+", help="URLs/domínios ou arquivos .txt com um site por linha")
     ap.add_argument("-o", "--saida", default="resultados/prospeccao", help="prefixo dos arquivos de saída")
     ap.add_argument("-w", "--workers", type=int, default=16, help="processos em paralelo")
-    ap.add_argument("--alvo", default="Rede", help=f"gateway procurado: {', '.join(S.GATEWAYS)} (ou 'todos')")
+    ap.add_argument("--alvo", default="todos",
+                    help=f"gateway procurado: {', '.join(S.GATEWAYS)} ou todos (padrão: mostra o gateway de cada loja)")
     ap.add_argument("--nicho", help="nicho pré-definido (ex.: suplementos, cosmeticos, moda, pet) ou "
                                    "palavras separadas por vírgula (ex.: 'whey,creatina,vitamina')")
     ap.add_argument("--produto", help="palavra-chave do produto que a loja vende (ex.: 'monitor' ou "
@@ -959,7 +966,8 @@ def main(argv=None, ao_salvar=None):
         results = [r for r in results if r.nicho]
     write_outputs(results, a.saida, formatos)
     n = sum(r.usa_alvo == "sim" for r in results)
-    resumo = f"{n} lojas com {a.alvo} confirmada" if not todos else f"{len(results)} sites"
+    resumo = (f"{n} lojas com {a.alvo} confirmada" if not todos else
+              f"{len(results)} sites, {sum('(confirmado)' in r.gateways for r in results)} com gateway identificado")
     if produto is not None:
         resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.texto}"
     if a.tela_so_alvo:

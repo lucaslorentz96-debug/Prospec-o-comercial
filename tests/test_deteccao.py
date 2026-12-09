@@ -317,3 +317,46 @@ def test_releitura_substitui_leitura_bloqueada_com_outro_destino(tmp_path):
     assert rows[0]["nicho"] == "decoração"
     rows = compilar.load([str(a), str(b), str(c)])  # nova falha não apaga a leitura boa
     assert len(rows) == 1 and rows[0]["status"] == "ok"
+
+
+def test_planilha_de_todos_os_gateways(tmp_path):
+    from openpyxl import load_workbook
+
+    from prospector import compilar
+    linhas = [
+        {"site": "https://a.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (confirmado); Mercado Pago (provável)",
+         "vende_produto": "sim"},
+        {"site": "https://b.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (provável)", "vende_produto": "nao"},
+        {"site": "https://c.com.br/", "status": "ok", "pix": "", "gateways": "PagSeguro/PagBank (confirmado)",
+         "vende_produto": "sim"},
+        # leitura antiga (sem as colunas por meio): o "Nuvem Pago" vinha de uma etiqueta de toda loja Nuvemshop
+        {"site": "https://d.com.br/", "status": "ok", "gateways": "Nuvem Pago (forte)", "plataforma": "Nuvemshop"},
+        # leitura antiga com a Rede como alvo: o filtro de falso positivo da Rede vale também aqui
+        {"site": "https://e.com.br/", "status": "ok", "alvo": "Rede", "usa_alvo": "provavel",
+         "gateways": "Rede (provável)", "evidencia_alvo": "texto 'redes sociais' @ https://e.com.br/"},
+    ]
+    arq = tmp_path / "v.json"
+    arq.write_text(compilar.json.dumps(linhas), encoding="utf-8")
+    saida = compilar.main([str(arq), "-o", str(tmp_path / "p.xlsx"), "--quieto"])
+    wb = load_workbook(saida)
+    assert wb.sheetnames[:3] == ["Resumo", "Cielo", "Mercado Pago"]
+    assert "PagSeguro PagBank" in wb.sheetnames and "Nuvem Pago" not in wb.sheetnames and "Rede" not in wb.sheetnames
+    resumo = [r for r in wb["Resumo"].iter_rows(values_only=True)][1:4]
+    assert resumo[0] == ("Cielo", 2, 1, 1)
+    cielo = list(wb["Cielo"].iter_rows(values_only=True))
+    assert "uso" in cielo[0] and "usa_alvo" not in cielo[0]
+    assert [(r[0], r[cielo[0].index("uso")]) for r in cielo[1:]] == [("https://a.com.br/", "confirmado"),
+                                                                       ("https://b.com.br/", "provável")]
+    # com produto: as abas de gateway só têm quem vende
+    saida = compilar.main([str(arq), "-o", str(tmp_path / "q.xlsx"), "--produto", "monitor", "--so-alvo", "--quieto"])
+    wb = load_workbook(saida)
+    assert wb.sheetnames[:3] == ["Resumo", "monitor", "Cielo"]
+    assert [r[0] for r in wb["Cielo"].iter_rows(values_only=True)][1:] == ["https://a.com.br/"]
+
+
+def test_assistente_aceita_todos_ou_nome_do_gateway(monkeypatch):
+    import iniciar
+    for digitado, esperado in (("", "todos"), ("todas", "todos"), ("todas as gateways", "todos"), ("REDE", "Rede"),
+                               ("cielo", "Cielo"), ("pagbank", "PagSeguro/PagBank"), ("2", "Rede")):
+        monkeypatch.setattr(iniciar, "perguntar", lambda texto, padrao="", d=digitado: d or padrao)
+        assert iniciar.escolher_gateway() == esperado, digitado
