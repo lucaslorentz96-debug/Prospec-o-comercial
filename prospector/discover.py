@@ -125,6 +125,57 @@ def _baixar_crux(pais: str, mes: str) -> bytes | None:
     return r.content
 
 
+def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list[str]:
+    """Lojas de varreduras anteriores (planilhas e .json em resultados/) que usam o gateway-alvo
+    (alvo=None: qualquer gateway confirmado). Na busca por produto elas são verificadas primeiro."""
+    import csv
+    import json
+
+    pasta = pasta or CACHE.parent / "resultados"
+    padrao = re.compile(r"(?:^|; )" + re.escape(alvo) + r" \(") if alvo else re.compile(r"\(confirmado\)")
+
+    def usa(r: dict) -> bool:
+        if alvo and r.get("usa_alvo") in ("sim", "provavel") and (r.get("alvo") or alvo) == alvo:
+            return True
+        return bool(padrao.search(str(r.get("gateways") or "")))
+
+    vistos, out = set(), []
+
+    def junta(rows):
+        for r in rows:
+            site = str(r.get("site") or "")
+            host = urlparse(site).netloc.lower().removeprefix("www.")
+            if host and host not in vistos and usa(r):
+                vistos.add(host)
+                out.append(site)
+
+    for arq in sorted(pasta.glob("*/*.json"), key=lambda x: -x.stat().st_mtime):
+        try:
+            junta(json.loads(arq.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    for arq in pasta.glob("*.csv"):
+        try:
+            with open(arq, encoding="utf-8-sig") as fh:
+                junta(list(csv.DictReader(fh)))
+        except (OSError, ValueError, csv.Error):
+            continue
+    for arq in pasta.glob("*.xlsx"):
+        try:
+            from openpyxl import load_workbook
+
+            wb = load_workbook(arq, read_only=True)
+            for aba in ("Gateway identificado", alvo or ""):
+                if aba in wb.sheetnames:
+                    it = wb[aba].iter_rows(values_only=True)
+                    cab = [str(c or "") for c in next(it, [])]
+                    junta(dict(zip(cab, linha)) for linha in it)
+            wb.close()
+        except Exception:  # planilha aberta/corrompida: ignora
+            continue
+    return out
+
+
 def crux_camadas(pais: str = "br", mes: str | None = None, nicho: NichoMatcher | None = None,
                  amplo: bool = False, meses: int = 2) -> tuple[list[str], list[str], list[str]]:
     """Sites do CrUX em 3 camadas, cada uma ordenada dos mais acessados para os menos:

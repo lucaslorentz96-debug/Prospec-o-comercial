@@ -5,7 +5,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from prospector import meios as M  # noqa: E402
+from prospector import produto as P  # noqa: E402
+from prospector import signatures as S  # noqa: E402
 from prospector.nichos import NichoMatcher  # noqa: E402
+from prospector.produto import Produto  # noqa: E402
 from prospector.scraper import Result, analyze_html, classify  # noqa: E402
 
 
@@ -201,6 +204,89 @@ def test_academia_ou_moda_fitness_nao_viram_suplementos():
     m = NichoMatcher.from_arg("suplementos")
     assert not m.match("https://academiax.com.br/", "Academia X Fitness", "", "planos fitness academia proteina")
     assert not m.match("https://modafit.com.br/", "Moda Fitness", "", "leggings tops fitness academia")
+
+
+# ---------- tela de verificação ("não sou robô") x página normal com script anti-robô ----------
+
+def test_loja_com_turnstile_na_newsletter_nao_e_bloqueio():
+    # Nuvemshop: a página inteira vem, só o formulário de newsletter carrega o Turnstile
+    html = ("<html><head><title>Loja Closet Moda Praia</title>"
+            '<link rel="preconnect" href="https://challenges.cloudflare.com"></head><body>'
+            + '<a href="/produtos/biquini-1/">Biquíni</a>' * 40 + "x" * 80_000 + "</body></html>")
+    assert not S.tela_de_verificacao(html)
+    # VTEX com Incapsula: script no fim de uma página completa
+    html2 = ("<html><head><title>Loja Porto</title></head><body>" + "<a href='/p'>p</a>" * 30 + "y" * 90_000
+             + '<script src="/_Incapsula_Resource?SWJIYLWA=1"></script></body></html>')
+    assert not S.tela_de_verificacao(html2)
+
+
+def test_telas_de_verificacao_de_verdade():
+    assert S.tela_de_verificacao("<html><head><title>Just a moment...</title></head><body>"
+                                 "<script src='https://challenges.cloudflare.com/x.js'></script></body></html>")
+    assert S.tela_de_verificacao('<html><head><title>Atacado X - Verificando acesso...</title></head><body><form>'
+                                 '<div class="cf-turnstile" data-action="wbuy-store-check"></div></form></body></html>')
+    assert S.tela_de_verificacao("<html><head><title>Attention Required! | Cloudflare</title></head><body>"
+                                 "Sorry, you have been blocked</body></html>")
+
+
+# ---------- busca por produto ----------
+
+def test_produto_acha_plural_e_endereco():
+    p = Produto("monitor, cadeira gamer, colchão")
+    for t in ("Monitor Gamer LG 24", "/produtos/monitores-samsung/", "cadeiras-gamers-pretas", "Colchões casal",
+              "colchao-ortobom"):
+        assert p.acha(t), t
+    for t in ("monitoramento", "câmera de monitoramento", "cadeira de escritório"):
+        assert not p.acha(t), t
+    assert p.match_domain("lojademonitores.com.br") == ["monitor"]
+
+
+def test_produto_nos_links_da_loja_e_caixa_de_busca():
+    from bs4 import BeautifulSoup
+
+    html = ('<html><body><nav><a href="/categorias/monitores/">Monitores</a><a href="/busca?q=monitor">x</a>'
+            '<a href="https://outra.com/monitor">fora</a></nav>'
+            '<a href="/produto/kit-teclado-mouse/">Kit Teclado e Mouse R$ 99,00</a>'
+            '<form action="/loja/busca/" method="get"><input type="text" name="buscaPor"></form></body></html>')
+    res = Result(site="https://loja.com.br/")
+    P.nas_paginas(BeautifulSoup(html, "lxml"), "https://loja.com.br/", Produto("monitor"), res)
+    assert res._prod_links == [("Monitores", "https://loja.com.br/categorias/monitores/")]
+    assert res._busca_form == ("https://loja.com.br/loja/busca/", "buscaPor", [])
+
+
+class _Resp:
+    def __init__(self, corpo, status=200):
+        self.content = corpo.encode() if isinstance(corpo, str) else corpo
+        self.status_code = status
+        self.headers = {"content-type": "application/xml"}
+        self.url = ""
+
+
+class _FetcherFalso:
+    def __init__(self, paginas):
+        self.paginas, self.robots = paginas, {}
+
+    def get(self, url, max_bytes=0):
+        if url not in self.paginas:
+            return _Resp("", 404)
+        return _Resp(self.paginas[url])
+
+
+def test_produto_no_mapa_do_site_com_indice_e_gzip():
+    import gzip
+
+    indice = ('<?xml version="1.0"?><sitemapindex><sitemap><loc>https://loja.com.br/blog-sitemap.xml</loc></sitemap>'
+              '<sitemap><loc>https://loja.com.br/product-sitemap.xml.gz</loc></sitemap></sitemapindex>')
+    produtos = ('<urlset><url><loc>https://loja.com.br/produto/mouse-gamer/</loc></url>'
+                '<url><loc>https://loja.com.br/produto/monitor-lg-24-ips-1827/</loc></url></urlset>')
+    f = _FetcherFalso({"https://loja.com.br/sitemap.xml": indice,
+                       "https://loja.com.br/product-sitemap.xml.gz": gzip.compress(produtos.encode())})
+    achados, conferidos, tudo = P.no_sitemap(f, "https://loja.com.br", Produto("monitor"))
+    assert achados == [("monitor lg 24 ips", "https://loja.com.br/produto/monitor-lg-24-ips-1827/")]
+    assert conferidos == 2 and tudo
+    res = Result(site="https://loja.com.br/", url_final="https://loja.com.br/")
+    P.verificar(f, res, Produto("notebook"))
+    assert res.vende_produto == "nao"
 
 
 if __name__ == "__main__":

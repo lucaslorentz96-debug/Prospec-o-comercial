@@ -3,12 +3,15 @@
 Uso:
     python -m prospector.compilar antigo.json recente.json -o resultados/prospeccao_final.xlsx --alvo Rede
     python -m prospector.compilar varredura.json -o planilha.xlsx --alvo Rede --nicho suplementos --so-alvo
+    python -m prospector.compilar varredura.json -o planilha.xlsx --alvo Rede --produto monitor --so-alvo
     (quando um site aparece em mais de um arquivo, vale o do arquivo mais à direita)
 
 Abas geradas:
   <alvo> - <nicho>       lojas do nicho que usam o gateway-alvo (sim e provável)  [com --nicho]
   <alvo> - outros nichos lojas de outros nichos que usam o gateway-alvo: prospects extras  [com --nicho]
   <alvo>                 lojas que usam o gateway-alvo  [sem --nicho]
+  <alvo> - <produto>     lojas com o gateway-alvo que vendem o produto (ex.: Rede - monitor)  [com --produto]
+  <produto>              com --alvo todos: todas as lojas que vendem o produto, com o gateway de cada uma
   Gateway identificado   lojas com qualquer gateway confirmado — útil para ofertar troca de adquirente
   Verificar manualmente  lojas que bloquearam o robô (anti-bot/403); com --nicho, só as do nicho ou de
                          plataformas com integração nativa do alvo (ex.: Wbuy)
@@ -26,9 +29,11 @@ from urllib.parse import urlparse
 from . import signatures as S
 from .discover import NAO_LOJAS
 from .meios import COLUNAS as MEIOS
+from .produto import Produto
 
 COLS = ["site", "titulo", "nicho", "usa_alvo", "evidencia_alvo", "gateways", *MEIOS, "plataforma", "emails",
-        "telefones", "whatsapp", "instagram", "cnpj", "status", "descricao", "url_final"]
+        "telefones", "whatsapp", "instagram", "cnpj", "status", "observacao", "descricao", "url_final"]
+COLS_PRODUTO = ["vende_produto", "produtos_achados"]  # entram depois de "titulo" na busca por produto
 ROTULOS_ANTIGOS = {"(forte)": "(confirmado)", "(media)": "(confirmado)", "(fraca)": "(provável)"}
 
 
@@ -102,8 +107,18 @@ def _nome_aba(nome: str) -> str:
     return re.sub(r"[\[\]:*?/\\]", " ", nome).strip()[:31]
 
 
-def legenda(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple[str, str]]:
-    return [
+def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None = None) -> list[tuple[str, str]]:
+    itens_produto = [
+        (f"Aba \"{alvo} - {produto}\"" if alvo != "todos" else f"Aba \"{produto}\"",
+         (f"Lojas que usam a {alvo} E vendem {produto}. " if alvo != "todos" else f"Lojas que vendem {produto}. ")
+         + "Verde = gateway confirmado; amarelo = provável."),
+        ("vende_produto",
+         "sim = achamos o produto na loja (link na vitrine/menu, busca da loja ou mapa do site); provavel = a "
+         "palavra aparece no texto, mas sem link de produto; nao = a busca da loja ou o mapa do site não têm o "
+         "produto; nao_verificado = a loja não deixa conferir (sem mapa do site e busca proibida para robôs)."),
+        ("produtos_achados", "Quantos produtos achamos e exemplos com o link (dá para clicar e conferir)."),
+    ] if produto else []
+    return itens_produto + [
         ("usa_alvo = sim",
          f"A loja usa a {alvo}. Achamos prova técnica (a {alvo} é forma de pagamento ATIVA no checkout, ou há "
          f"plugin/script da {alvo} no site), ou o logo/selo da {alvo} na área de formas de pagamento, ou uma "
@@ -143,6 +158,9 @@ def legenda(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple[str, s
         ("status",
          "ok = site lido. bloqueado_antibot = o site exige verificação \"não sou robô\" (o programa não contorna). "
          "http_403 / erro = o site recusou a conexão ou está fora do ar."),
+        ("observacao",
+         "Como o site foi lido: \"lido na 2ª tentativa\" (mais devagar), \"lido pelo navegador\" (aberto no Edge/"
+         "Chrome), \"depois da sua verificação\" (você clicou no \"não sou robô\"), ou por que não foi lido."),
         ("Aba \"Verificar manualmente\"",
          "Sites que bloqueiam robôs (ex.: lojas Wbuy mostram \"Verificando acesso…\"). Clique no site, role até o "
          "rodapé e veja as formas de pagamento. Vêm primeiro as plataformas com integração nativa com a "
@@ -160,6 +178,7 @@ def main(argv=None) -> Path:
     ap.add_argument("-o", "--saida", default="resultados/prospeccao_final.xlsx")
     ap.add_argument("--alvo", default="Rede")
     ap.add_argument("--nicho", help="nome do nicho pesquisado: separa as lojas do nicho das de outros nichos")
+    ap.add_argument("--produto", help="palavra-chave do produto pesquisado (ex.: monitor): aba só com quem vende")
     ap.add_argument("--plataformas-alvo", default="Wbuy,Tray,iSET,Webstore,Fastcommerce",
                     help="plataformas com integração nativa do alvo, destacadas em 'Verificar manualmente'")
     ap.add_argument("--so-alvo", action="store_true",
@@ -172,17 +191,31 @@ def main(argv=None) -> Path:
     from openpyxl.utils import get_column_letter
 
     rows = load(a.jsons)
+    todos = a.alvo.lower() in ("todos", "qualquer")
     for r in rows:
         if r.get("usa_alvo") != "nao" and not _still_valid(r, a.alvo):
             r["usa_alvo"], r["evidencia_alvo"] = "nao", ""
     order = {"sim": 0, "provavel": 1, "nao": 2}
-    rows.sort(key=lambda r: (order.get(r.get("usa_alvo"), 3), not r.get("nicho"), r["site"]))
+    vende = {"sim": 0, "provavel": 1}
+    rows.sort(key=lambda r: (order.get(r.get("usa_alvo"), 3), vende.get(r.get("vende_produto"), 2),
+                             not r.get("nicho"), "(confirmado)" not in r.get("gateways", ""), r["site"]))
     plats = [p.strip() for p in a.plataformas_alvo.split(",") if p.strip()]
     na_plat = lambda r: any(p in r.get("plataforma", "") for p in plats)  # noqa: E731
+    produto = Produto(a.produto) if a.produto else None
 
     com_alvo = [r for r in rows if r.get("usa_alvo") in ("sim", "provavel")]
     abas: dict[str, list[dict]] = {}
-    if a.nicho:
+    if produto is not None:
+        vendem = [r for r in rows if r.get("vende_produto") in ("sim", "provavel")]
+        if todos:
+            abas[_nome_aba(produto.texto)] = vendem
+        else:
+            abas[_nome_aba(f"{a.alvo} - {produto.texto}")] = [r for r in vendem
+                                                               if r.get("usa_alvo") in ("sim", "provavel")]
+            conferir = [r for r in com_alvo if r.get("vende_produto") == "nao_verificado"]
+            if conferir:
+                abas[_nome_aba(f"{a.alvo} - conferir {produto.texto}")] = conferir
+    elif a.nicho:
         abas[_nome_aba(f"{a.alvo} - {a.nicho}")] = [r for r in com_alvo if r.get("nicho")]
         abas[_nome_aba(f"{a.alvo} - outros nichos")] = [r for r in com_alvo if not r.get("nicho")]
     else:
@@ -190,14 +223,19 @@ def main(argv=None) -> Path:
     principais = list(abas)
     abas["Gateway identificado"] = [r for r in rows if "(confirmado)" in r.get("gateways", "")]
     bloqueados = [r for r in rows if r.get("status", "").startswith(("bloqueado_antibot", "http_403"))]
-    if a.nicho:
+    if produto is not None:
+        bloqueados = [r for r in bloqueados if produto.match_domain(_host(r["site"])) or na_plat(r)]
+    elif a.nicho:
         bloqueados = [r for r in bloqueados if r.get("nicho") or na_plat(r)]
     abas["Verificar manualmente"] = sorted(bloqueados, key=lambda r: (not na_plat(r), not r.get("nicho"), r["site"]))
     abas["Todos"] = rows
     cols = COLS
+    if produto is not None:
+        cols = COLS[:2] + COLS_PRODUTO + COLS[2:]
     if a.so_alvo:
         abas = {k: v for k, v in abas.items() if k in principais or k == "Verificar manualmente"}
-        cols = [c for c in COLS if c != "gateways"]
+        if not todos:
+            cols = [c for c in cols if c != "gateways"]
 
     wb = Workbook()
     wb.remove(wb.active)
@@ -220,7 +258,8 @@ def main(argv=None) -> Path:
                 site.font = Font(color="0563C1", underline="single")
         widths = {"site": 34, "titulo": 40, "evidencia_alvo": 70, "gateways": 45, "plataforma": 22, "emails": 34,
                   "descricao": 50, "url_final": 34, "pix": 22, "cartao_credito": 24, "cartao_parcelado": 36,
-                  "cartao_debito": 18, "boleto": 20, "parcelado_sem_cartao": 24, "outros_meios": 28}
+                  "cartao_debito": 18, "boleto": 20, "parcelado_sem_cartao": 24, "outros_meios": 28,
+                  "vende_produto": 14, "produtos_achados": 60, "observacao": 30}
         for i, k in enumerate(cols, 1):
             ws.column_dimensions[get_column_letter(i)].width = widths.get(k, 16)
         ws.freeze_panes = "B2"
@@ -230,7 +269,7 @@ def main(argv=None) -> Path:
     for c in ws[1]:
         c.font = Font(bold=True, color="FFFFFF")
         c.fill = cab
-    for termo, texto in legenda(a.alvo, a.nicho, plats):
+    for termo, texto in legenda(a.alvo, a.nicho, plats, produto.texto if produto else None):
         ws.append([termo, texto])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         ws.cell(row=ws.max_row, column=2).alignment = Alignment(wrap_text=True, vertical="top")

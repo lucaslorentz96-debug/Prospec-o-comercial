@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 .instalado
 dados/
+# varreduras feitas no seu computador (as planilhas de exemplo ficam direto em resultados/)
+resultados/*/

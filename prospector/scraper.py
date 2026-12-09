@@ -32,8 +32,10 @@ import requests
 from bs4 import BeautifulSoup
 
 from . import meios as M
+from . import produto as P
 from . import signatures as S
 from .nichos import NichoMatcher
+from .produto import Produto
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -67,9 +69,12 @@ class Result:
     site: str
     url_final: str = ""
     status: str = ""
+    observacao: str = ""  # ex.: "lido pelo navegador", "2ª tentativa"
     titulo: str = ""
     descricao: str = ""
     nicho: str = ""  # termos do nicho encontrados (vazio = sem filtro / não bateu)
+    vende_produto: str = ""  # busca por produto: sim / provavel / nao / nao_verificado (vazio = não conferido)
+    produtos_achados: str = ""  # exemplos com link, ou por que não achou
     loja_virtual: str = ""
     alvo: str = ""  # gateway procurado (ex.: Rede)
     usa_alvo: str = "nao"  # sim / provavel / nao
@@ -99,6 +104,10 @@ class Result:
     _txt_meios: list = field(default_factory=list, repr=False)  # (meio, gateway) ditos em frases
     _completo: bool = False  # achou a lista oficial de meios (checkout WooCommerce / janela da Nuvemshop)
     _cartao_direto: bool = False  # Tray: bandeiras sem gateway no nome = adquirente própria
+    _prod_links: list = field(default_factory=list, repr=False)  # (nome, url) de links com o produto
+    _prod_txt: int = 0  # vezes que o produto aparece no texto das páginas lidas
+    _wc_store: bool = False  # WooCommerce com a API pública da loja (/wp-json/wc/store)
+    _busca_form: tuple | None = None  # caixa de busca da loja: (endereço, campo, outros campos); () = não tem
 
 
 def normalize(site: str) -> str:
@@ -157,6 +166,10 @@ class Fetcher:
         if not self.allowed(url):
             raise PermissionError("robots.txt")
         return self._raw_get(url, max_bytes)
+
+    def get_pagina(self, url: str, max_bytes: int = MAX_BYTES) -> requests.Response:
+        """Página para ler (início, pagamento, produto). No modo navegador é aberta no Edge/Chrome."""
+        return self.get(url, max_bytes)
 
     def close(self):
         self.s.close()
@@ -314,7 +327,7 @@ def _enxuga(html: str, low: str, limite: int = 150_000) -> str:
     return "".join(partes)
 
 
-def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]:
+def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None = None) -> tuple[str, list[str]]:
     """Analisa uma página (um único parse). Retorna (texto_visível, links_internos_de_pagamento)."""
     html = S.RUIDO_HTML.sub("", html)
     low = html.lower()
@@ -388,6 +401,8 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
                 break
     tel_links = [a.get("href", "")[4:].strip() for a in soup.select('a[href^="tel:"]')]
     links = _payment_links(soup, page_url)
+    if produto:
+        P.nas_paginas(soup, page_url, produto, res)
 
     # Gateways — nível fraco (texto perto de palavras de pagamento)
     for t in soup(["script", "style", "noscript", "svg"]):
@@ -418,6 +433,8 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
                 break
 
     # Parcelas anunciadas ("12x de R$ 9,90 sem juros") e frases "Pix via Mercado Pago"
+    if produto:
+        P.no_texto(text, produto, res)
     mx, sj = M.parcelas_texto(text)
     res._parc_txt = (max(res._parc_txt[0], mx), max(res._parc_txt[1], sj))
     res._txt_meios += [p for p in M.frases(text) if p not in res._txt_meios]
@@ -515,6 +532,7 @@ def _check_wp_json(f: Fetcher, page_url: str, res: Result):
         _add(res, "plataforma", ["WooCommerce"], limit=10)
     if namespaces and not any(ns.startswith("wc/store") for ns in namespaces):
         return  # sem a API do carrinho
+    res._wc_store = any(ns.startswith("wc/store") for ns in namespaces)
     if not namespaces and "WooCommerce" not in res.plataforma:
         return
     for path in ("/wp-json/wc/store/v1/cart", "/wp-json/wc/store/cart"):
@@ -525,6 +543,7 @@ def _check_wp_json(f: Fetcher, page_url: str, res: Result):
             continue
         if isinstance(d, dict) and isinstance(d.get("payment_methods"), list):
             res._wc = [str(m) for m in d["payment_methods"]][:40]
+            res._wc_store = True
             return
 
 
@@ -576,15 +595,28 @@ def classify(res: Result, alvo: str):
 
 
 def scan_site(site: str, alvo: str = "Rede", so_lojas: bool = False, nicho: NichoMatcher | None = None,
-              timeout: int = TIMEOUT, proxy: str | None = None) -> Result:
+              timeout: int = TIMEOUT, proxy: str | None = None, produto: Produto | None = None,
+              produto_quando: str = "alvo") -> Result:
     f = Fetcher(timeout, proxy)
     try:
-        return _scan_site(f, site, alvo, so_lojas, nicho)
+        return _scan_site(f, site, alvo, so_lojas, nicho, produto, produto_quando)
     finally:
         f.close()
 
 
-def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMatcher | None) -> Result:
+def _confere_produto(f, res: Result, produto: Produto | None, quando: str):
+    """Busca por produto: só nas lojas que usam o gateway-alvo (quando="alvo") ou em todas (quando="todos")."""
+    if produto is None or (quando == "alvo" and res.usa_alvo == "nao"):
+        return
+    try:
+        P.verificar(f, res, produto, profundo=quando == "alvo")
+    except Exception as e:  # nunca perde a loja por causa da busca do produto
+        res.vende_produto = "nao_verificado"
+        res.produtos_achados = f"erro ao conferir: {type(e).__name__}"
+
+
+def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMatcher | None,
+               produto: Produto | None = None, produto_quando: str = "alvo") -> Result:
     url = normalize(site)
     res = Result(site=url, alvo=alvo)
     r = None
@@ -593,7 +625,7 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
         candidates.append(url.replace("://", "://www.", 1))
     for cand in candidates:
         try:
-            r = f.get(cand)
+            r = f.get_pagina(cand)
             break
         except PermissionError:
             res.status = "bloqueado_robots"
@@ -605,11 +637,11 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
         return res
     res.url_final = r.url
     html = _texto(r)
-    antibot = bool(S.ANTIBOT.search(html))
+    antibot = S.tela_de_verificacao(html)
     if r.status_code >= 400 and not antibot:
         res.status = f"http_{r.status_code}"
         return res
-    text, links = analyze_html(html, r.url, res)
+    text, links = analyze_html(html, r.url, res, produto)
     if nicho:
         res.nicho = nicho.match(url, res.titulo, res.descricao, text)
     if antibot:
@@ -634,16 +666,17 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
         for extra in links:
             time.sleep(DELAY_SAME_SITE)
             try:
-                rr = f.get(extra)
+                rr = f.get_pagina(extra)
             except (PermissionError, requests.RequestException):
                 continue
             extra_html = _texto(rr)
-            if rr.status_code >= 400 or S.ANTIBOT.search(extra_html):
+            if rr.status_code >= 400 or S.tela_de_verificacao(extra_html):
                 continue
-            analyze_html(extra_html, rr.url, res)
+            analyze_html(extra_html, rr.url, res, produto)
             res.paginas_lidas += 1
             _tray_formas(f, extra_html, rr.url, res)
     classify(res, alvo)
+    _confere_produto(f, res, produto, produto_quando)
     return res
 
 
@@ -735,6 +768,10 @@ def read_sites(entradas: list[str]) -> list[str]:
 
 NOMES_MEIOS = {"pix": "Pix", "cartao_credito": "cartão", "cartao_debito": "débito", "boleto": "boleto",
                "parcelado_sem_cartao": "parcelado sem cartão", "outros_meios": "outros"}
+TODOS = ("todos", "qualquer")  # --alvo todos: sem gateway-alvo (busca por produto mostrando o gateway de cada loja)
+# Falhas que valem uma 2ª tentativa mais devagar (limite de velocidade, bloqueio momentâneo, site lento)
+REPETIR = ("bloqueado_antibot", "http_403", "http_429", "http_5", "erro: ReadTimeout", "erro: ConnectTimeout",
+           "erro: ConnectionError", "erro: ChunkedEncodingError", "erro: ProxyError")
 
 
 def _onde_o_alvo(r: Result, alvo: str) -> str:
@@ -744,15 +781,64 @@ def _onde_o_alvo(r: Result, alvo: str) -> str:
     return f"  ({', '.join(ms)})" if ms else ""
 
 
+def _melhor(novo: Result, velho: Result) -> Result:
+    return novo if novo.status == "ok" or velho.status != "ok" else velho
+
+
+class Tela:
+    """Progresso na tela no modo --tela-so-alvo (só as lojas que interessam)."""
+
+    def __init__(self, a, nicho, produto):
+        self.a, self.nicho, self.produto = a, nicho, produto
+        self.todos = a.alvo.lower() in TODOS
+
+    def interessa(self, r: Result) -> bool:
+        if self.produto is not None and r.vende_produto not in ("sim", "provavel"):
+            return False
+        return self.todos or r.usa_alvo != "nao"
+
+    def linha(self, r: Result):
+        a = self.a
+        if not self.interessa(r):
+            return
+        prod = ""
+        if self.produto is not None:
+            prod = f"  — vende {self.produto.texto}" if r.vende_produto == "sim" else f"  — talvez venda {self.produto.texto}"
+        if self.todos:
+            print(f"\r  >> {r.site}{prod}  | {r.gateways or 'gateway não identificado'}" + " " * 10,
+                  file=sys.stderr, flush=True)
+            return
+        achou = "CONFIRMADA" if r.usa_alvo == "sim" else "provável"
+        onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
+        print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}" + " " * 20,
+              file=sys.stderr, flush=True)
+
+    def contador(self, rotulo: str, i: int, n: int, results: list[Result]):
+        a = self.a
+        partes = []
+        if not self.todos:
+            partes.append(f"{a.alvo} confirmada: {sum(x.usa_alvo == 'sim' for x in results)}  "
+                          f"provável: {sum(x.usa_alvo == 'provavel' for x in results)}")
+        if self.produto is not None:
+            partes.append(f"com {self.produto.texto}"
+                          + ("" if self.todos else f" e {a.alvo}")
+                          + f": {sum(self.interessa(x) for x in results)}")
+        print(f"\r  {rotulo} {i}/{n}  |  " + "  |  ".join(partes) + "   ", end="", file=sys.stderr, flush=True)
+
+
 def main(argv=None, ao_salvar=None):
     """ao_salvar: função chamada a cada salvamento parcial (o assistente usa para atualizar a planilha)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("entradas", nargs="+", help="URLs/domínios ou arquivos .txt com um site por linha")
     ap.add_argument("-o", "--saida", default="resultados/prospeccao", help="prefixo dos arquivos de saída")
     ap.add_argument("-w", "--workers", type=int, default=16, help="processos em paralelo")
-    ap.add_argument("--alvo", default="Rede", help=f"gateway procurado: {', '.join(S.GATEWAYS)}")
+    ap.add_argument("--alvo", default="Rede", help=f"gateway procurado: {', '.join(S.GATEWAYS)} (ou 'todos')")
     ap.add_argument("--nicho", help="nicho pré-definido (ex.: suplementos, cosmeticos, moda, pet) ou "
                                    "palavras separadas por vírgula (ex.: 'whey,creatina,vitamina')")
+    ap.add_argument("--produto", help="palavra-chave do produto que a loja vende (ex.: 'monitor' ou "
+                                     "'monitor, cadeira gamer')")
+    ap.add_argument("--produto-quando", choices=("alvo", "todos"), default=None,
+                    help="conferir o produto só nas lojas com o gateway-alvo (padrão) ou em todas")
     ap.add_argument("--so-lojas", action="store_true", help="só aprofunda sites que parecem loja virtual")
     ap.add_argument("--so-alvo", action="store_true", help="na saída, manter só quem usa o gateway-alvo (sim/provavel)")
     ap.add_argument("--tela-so-alvo", action="store_true",
@@ -761,52 +847,126 @@ def main(argv=None, ao_salvar=None):
     ap.add_argument("--timeout", type=int, default=TIMEOUT)
     ap.add_argument("--proxy", help="proxy próprio, ex.: http://usuario:senha@host:porta (também lê HTTPS_PROXY)")
     ap.add_argument("--formatos", default="csv,xlsx,json", help="arquivos gerados (ex.: json)")
+    ap.add_argument("--sem-repetir", action="store_true",
+                    help="não faz a 2ª tentativa (mais devagar) nos sites que falharam ou recusaram")
+    ap.add_argument("--navegador", action="store_true",
+                    help="no fim, abre no Edge/Chrome os sites que continuaram recusando (precisa de Playwright)")
+    ap.add_argument("--navegador-oculto", action="store_true", help="navegador sem janela (não pede sua ajuda)")
+    ap.add_argument("--navegador-espera", type=int, default=90,
+                    help="segundos esperando você clicar numa verificação \"não sou robô\" (0 = não pedir)")
     a = ap.parse_args(argv)
     formatos = tuple(x.strip() for x in a.formatos.split(",") if x.strip())
-    if a.alvo not in S.GATEWAYS:
-        ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)}")
+    todos = a.alvo.lower() in TODOS
+    if todos:
+        a.alvo = "todos"
+    elif a.alvo not in S.GATEWAYS:
+        ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)} ou todos")
     nicho = NichoMatcher.from_arg(a.nicho) if a.nicho else None
+    produto = Produto(a.produto) if a.produto else None
+    quando = a.produto_quando or ("todos" if todos else "alvo")
+    tela = Tela(a, nicho, produto)
 
     uniq = read_sites(a.entradas)
-    print(f"Verificando {len(uniq)} sites (alvo: {a.alvo}{', nicho: ' + a.nicho if a.nicho else ''})…", file=sys.stderr)
-    results = []
-    with ProcessPoolExecutor(max_workers=a.workers) as ex:
-        futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, a.timeout, a.proxy): s for s in uniq}
-        for i, fut in enumerate(as_completed(futs), 1):
+    extra = (f", nicho: {a.nicho}" if a.nicho else "") + (f", produto: {produto.texto}" if produto else "")
+    print(f"Verificando {len(uniq)} sites (gateway: {a.alvo}{extra})…", file=sys.stderr)
+    results: list[Result] = []
+    pos: dict[str, int] = {}
+
+    def substitui(novos: list[Result]):
+        for r in novos:
+            k = pos.get(r.site)
+            if k is not None:
+                results[k] = _melhor(r, results[k])
+
+    def recebe(r: Result, i: int, n: int, rotulo: str = "Verificados"):
+        if a.tela_so_alvo:
+            tela.linha(r)
+            tela.contador(rotulo, i, n, results)
+        else:
+            flag = {"sim": f"{a.alvo} ✔", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
+            nflag = "[nicho]" if r.nicho else ("[produto]" if r.vende_produto in ("sim", "provavel") else "")
+            print(f"[{i}/{n}] {r.status:<18} {flag:<10} {nflag:<9} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
+
+    def varre(sites: list[str], workers: int, timeout: int, rotulo: str) -> list[Result]:
+        novos: list[Result] = []
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando): s
+                    for s in sites}
+            for i, fut in enumerate(as_completed(futs), 1):
+                try:
+                    r = fut.result()
+                except Exception as e:  # nunca derruba a varredura por causa de um site
+                    r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
+                novos.append(r)
+                if rotulo == "Verificados":
+                    pos[r.site] = len(results)
+                    results.append(r)
+                else:
+                    if r.status == "ok":
+                        r.observacao = "lido na 2ª tentativa"
+                    substitui([r])
+                recebe(r, i, len(sites), rotulo)
+                if rotulo == "Verificados" and i % 500 == 0:  # salva parcial em varreduras longas
+                    write_outputs(results, a.saida, formatos)
+                    if ao_salvar:
+                        ao_salvar()
+        return novos
+
+    varre(uniq, a.workers, a.timeout, "Verificados")
+
+    # 2ª tentativa: mais devagar (bloqueio por excesso de velocidade, site lento, limite momentâneo)
+    falhas = [r.site for r in results if r.status.startswith(REPETIR)]
+    if falhas and not a.sem_repetir:
+        print(f"\n\n2ª tentativa, mais devagar, para {len(falhas)} sites que falharam ou recusaram…",
+              file=sys.stderr, flush=True)
+        novos = varre(falhas, max(2, min(6, a.workers // 4)), max(a.timeout, 25), "2ª tentativa")
+        print(f"\n  2ª tentativa: {sum(r.status == 'ok' for r in novos)} de {len(falhas)} lidos.", file=sys.stderr)
+        write_outputs(results, a.saida, formatos)
+        if ao_salvar:
+            ao_salvar()
+
+    # Navegador: os que continuam recusando abrem no Edge/Chrome (você clica se o site pedir)
+    bloqueados = [r.site for r in results if r.status.startswith(("bloqueado_antibot", "http_403", "http_429"))]
+    if a.navegador and bloqueados:
+        from . import navegador as NV
+
+        print(f"\n\nAbrindo no navegador {len(bloqueados)} sites que recusaram o robô…", file=sys.stderr, flush=True)
+        if not a.navegador_oculto and a.navegador_espera > 0:
+            print("  Se um site pedir \"Confirme que é humano\", clique na caixa na janela do navegador.\n"
+                  "  Para pular um site, aperte Enter aqui.", file=sys.stderr, flush=True)
+        if not NV.instalar():
+            print("  Não consegui instalar o componente do navegador (Playwright). Esses sites ficam em "
+                  "\"Verificar manualmente\".", file=sys.stderr)
+        else:
+            def pelo_navegador(i, n, r):
+                substitui([r])
+                recebe(r, i, n, "Navegador")
+
             try:
-                r = fut.result()
-            except Exception as e:  # nunca derruba a varredura por causa de um site
-                r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
-            results.append(r)
-            if a.tela_so_alvo:
-                if r.usa_alvo != "nao":
-                    achou = "CONFIRMADA" if r.usa_alvo == "sim" else "provável"
-                    onde = "" if nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
-                    meios = _onde_o_alvo(r, a.alvo)
-                    print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}{onde}{meios}" + " " * 20, file=sys.stderr, flush=True)
-                n_sim = sum(x.usa_alvo == "sim" for x in results)
-                n_prov = sum(x.usa_alvo == "provavel" for x in results)
-                print(f"\r  Verificados {i}/{len(uniq)}  |  {a.alvo} confirmada: {n_sim}  provável: {n_prov}   ",
-                      end="", file=sys.stderr, flush=True)
-            else:
-                flag = {"sim": f"{a.alvo} ✔", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
-                nflag = "[nicho]" if r.nicho else ""
-                print(f"[{i}/{len(uniq)}] {r.status:<18} {flag:<10} {nflag:<7} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
-            if i % 500 == 0:  # salva parcial em varreduras longas
-                write_outputs(results, a.saida, formatos)
-                if ao_salvar:
-                    ao_salvar()
-    if a.so_alvo:
-        results = [r for r in results if r.usa_alvo != "nao"]
+                novos = NV.reler(bloqueados, a.alvo, nicho, produto, quando, visivel=not a.navegador_oculto,
+                                 espera_humano=a.navegador_espera, so_lojas=a.so_lojas, ao_resultado=pelo_navegador)
+                print(f"\n  Navegador: {sum(r.status == 'ok' for r in novos)} de {len(bloqueados)} lidos.",
+                      file=sys.stderr)
+            except NV.SemNavegador as e:
+                print(f"  Navegador indisponível: {e}. Esses sites ficam em \"Verificar manualmente\".",
+                      file=sys.stderr)
+            except KeyboardInterrupt:
+                print("\n  Navegador interrompido; salvando o que já foi lido.", file=sys.stderr)
+
+    if a.so_alvo and not todos:
+        results = [r for r in results if r.usa_alvo != "nao" or r.status.startswith(REPETIR)]
     if a.so_nicho:
         results = [r for r in results if r.nicho]
     write_outputs(results, a.saida, formatos)
     n = sum(r.usa_alvo == "sim" for r in results)
+    resumo = f"{n} lojas com {a.alvo} confirmada" if not todos else f"{len(results)} sites"
+    if produto is not None:
+        resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.texto}"
     if a.tela_so_alvo:
-        print(f"\n\nConcluído: {n} lojas com {a.alvo} confirmada.", file=sys.stderr)
+        print(f"\n\nConcluído: {resumo}.", file=sys.stderr)
     else:
         arquivos = " / ".join(f"{a.saida}.{ext}" for ext in formatos)
-        print(f"\nPronto: {n} com {a.alvo} confirmada. Arquivos: {arquivos}", file=sys.stderr)
+        print(f"\nPronto: {resumo}. Arquivos: {arquivos}", file=sys.stderr)
 
 
 if __name__ == "__main__":

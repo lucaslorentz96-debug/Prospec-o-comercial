@@ -243,12 +243,37 @@ CNAME_PLATFORMS = {
 }
 
 # Bloqueios anti-bot: o scraper NÃO tenta contornar; apenas marca o site.
+# Marcadores de proteção anti-robô. Sozinhos NÃO provam bloqueio: muitas lojas (ex.: Nuvemshop) carregam o
+# Turnstile só no formulário de newsletter, e o Incapsula põe um script no fim da página completa.
 ANTIBOT = re.compile(
-    r"cf-turnstile|challenges\.cloudflare\.com|cf-browser-verification|__cf_chl_|"
+    r"cf-turnstile|challenges\.cloudflare\.com|cf-browser-verification|__cf_chl_|cf_chl_opt|"
     r"<title>\s*just a moment|attention required! \| cloudflare|wbuy-store-check|"
-    r"_incapsula_resource|px-captcha|g-recaptcha[^>]+data-size=\"invisible\"[^>]*challenge",
+    r"_incapsula_resource|px-captcha|captcha-delivery\.com|g-recaptcha[^>]+data-size=\"invisible\"[^>]*challenge",
     re.I,
 )
+# Título de tela de verificação ("Loja X - Verificando acesso...", "Just a moment...", "Um momento…").
+DESAFIO_TITULO = re.compile(
+    r"just a moment|^\s*um momento|attention required|verificando (?:o )?acesso|checking (?:your |the )?browser|"
+    r"verify(?:ing)? (?:that )?you are (?:a )?human|security check|pardon our interruption|request unsuccessful|"
+    r"ddos-guard|you have been blocked|are you a robot|verifica[cç][aã]o de seguran[cç]a",
+    re.I,
+)
+_TITULO = re.compile(r"<title[^>]*>([^<]{0,300})", re.I)
+
+
+def tela_de_verificacao(html: str) -> bool:
+    """True quando a página é só a tela "verificando acesso / não sou robô" (a loja em si não veio).
+
+    Página completa da loja com o script do Turnstile num formulário, ou com o _Incapsula_Resource no fim,
+    NÃO é bloqueio: o conteúdo veio inteiro e é lido normalmente.
+    """
+    m = _TITULO.search(html[:300_000])
+    titulo = m.group(1) if m else ""
+    marcador = ANTIBOT.search(html)
+    pequena = len(html) < 60_000 and len(re.findall(r"<a\s", html[:60_000], re.I)) < 15
+    if titulo and DESAFIO_TITULO.search(titulo):
+        return bool(marcador) or pequena
+    return bool(marcador) and pequena
 
 # Títulos curtos de seção que anunciam os selos de pagamento ("FORMAS DE PAGAMENTO", "Pague com", "Bandeiras"…).
 # Uma imagem dentro do bloco desse título está em contexto de pagamento, mesmo que as classes do HTML sejam genéricas.

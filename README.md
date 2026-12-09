@@ -1,38 +1,99 @@
-# Prospecção de lojas por nicho e gateway de pagamento
+# Prospecção de lojas por produto, nicho e gateway de pagamento
 
-Acha lojas virtuais de um nicho (suplementos, pet, moda… ou qualquer nicho) e mostra **qual gateway/adquirente**
-cada uma usa (Rede, Cielo, Getnet, Stone, Pagar.me, Mercado Pago…) e **para qual meio de pagamento**: Pix,
-cartão de crédito, cartão parcelado (com as condições, ex.: "até 12x sem juros"), débito, boleto e Pix/boleto
-parcelado. Mostra também a **plataforma** e os **contatos** (e-mail, telefone, WhatsApp, Instagram, CNPJ).
-O resultado sai numa planilha Excel.
+Acha lojas virtuais que vendem um **produto** (ex.: monitor) ou de um **nicho** (suplementos, pet, moda… ou
+qualquer nicho) e mostra **qual gateway/adquirente** cada uma usa (Rede, Cielo, Getnet, Stone, Pagar.me, Mercado
+Pago…) e **para qual meio de pagamento**: Pix, cartão de crédito, cartão parcelado (com as condições, ex.: "até
+12x sem juros"), débito, boleto e Pix/boleto parcelado. Mostra também a **plataforma** e os **contatos** (e-mail,
+telefone, WhatsApp, Instagram, CNPJ). O resultado sai numa planilha Excel.
+
+Exemplo: digite **monitor**, depois **REDE**, e a planilha traz a aba **"Rede - monitor"**: as lojas que aceitam
+Rede e vendem monitor, com links de exemplo dos produtos.
 
 ## Como usar (Windows)
 
 1. Instale o Python: https://www.python.org/downloads/ — na instalação **marque "Add python.exe to PATH"**.
 2. Baixe esta pasta e dê **dois cliques em `INICIAR.bat`**.
 3. Responda as perguntas:
-   - **nicho** (ou "qualquer nicho", ou digite suas palavras, ex.: `racao,petshop`);
-   - **gateway** que você procura (ex.: Rede);
+   - **como procurar**:
+     - **por produto**: digite o que a loja vende (ex.: `monitor`; vários: `monitor, notebook`);
+     - **por nicho** (suplementos, pet… ou suas palavras, ex.: `racao,petshop`);
+     - **todas as lojas**;
+     - **reabrir no navegador** os sites que bloquearam o robô numa varredura anterior;
+   - **gateway** que a loja deve usar: digite o número ou o nome (ex.: `REDE`). Na busca por produto também dá
+     para escolher **qualquer gateway** (a planilha mostra qual cada loja usa);
    - **de onde vêm as lojas**:
      - **Automática** (recomendado): sites com o nicho no nome **+ lojas e distribuidoras em geral**
        (~25 mil sites com loja, store, shop, distribuidora, atacado… no nome). O nicho de cada uma é confirmado
        pelo **conteúdo** do site: uma distribuidora/atacadista que vende whey e creatina entra em suplementos;
      - **Busca ampla**: também sites sem essas palavras no nome (centenas de milhares; você escolhe quantos);
      - **Minha lista** (`.txt`, um site por linha);
-   - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela).
+   - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela);
+   - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`.
 
 A primeira execução instala as dependências e baixa a lista de sites (precisa de internet).
 Velocidade: cerca de 200 sites por minuto (lojas fora do nicho são checadas só pela página inicial).
 
+## Busca por produto (ex.: monitor + Rede)
+
+Para cada loja, o robô confere se ela vende o produto, sem baixar o catálogo inteiro:
+
+1. links das páginas que já leu: vitrine, menu ("Monitores"), página de produto;
+2. lojas WooCommerce: a busca da própria loja (a mesma que o site usa);
+3. o **mapa do site** (`sitemap.xml`), que lista categorias e produtos;
+4. sem mapa do site: a caixa de busca da loja, quando o site permite robôs nela.
+
+`monitor` também acha "monitores", "Monitor Gamer LG" e `/monitor-lg-24-ips`. Já "monitoramento" não conta. Para
+achar mais de um produto, separe por vírgula: `monitor, notebook`. Com um gateway escolhido (ex.: Rede), o produto
+só é conferido nas lojas que usam esse gateway, o que deixa a busca rápida.
+
+As lojas que já apareceram com o gateway em varreduras anteriores são verificadas primeiro, depois os sites com
+a palavra no nome (ex.: `lojademonitores.com.br`) e depois as lojas em geral.
+
+Colunas novas:
+
+- **`vende_produto`**: `sim` (achou o produto), `provavel` (a palavra aparece no texto, sem link de produto),
+  `nao` ou `nao_verificado` (a loja não deixa conferir);
+- **`produtos_achados`**: quantos achou e exemplos com link, para clicar e conferir.
+
+A palavra é procurada no nome do produto. Por isso "Monitor para Gordura" ou "Monitor Cardíaco" também contam.
+Os exemplos na planilha mostram o que foi achado.
+
+## Sites que bloqueiam o robô
+
+Três etapas, nesta ordem:
+
+1. **Leitura normal.** Muitas lojas Nuvemshop carregam a verificação "não sou robô" só no formulário de
+   newsletter, e a página da loja vem inteira. Antes elas iam por engano para "Verificar manualmente". Agora são
+   lidas normalmente.
+2. **2ª tentativa, mais devagar.** Sites que recusaram ou demoraram são lidos de novo no fim, com menos
+   conexões ao mesmo tempo. Muitos bloqueios acontecem só por excesso de velocidade. Rodando da sua conexão (não
+   de servidor em nuvem), os bloqueios por país ou por IP de datacenter também somem.
+3. **Navegador (opcional).** Os que continuam recusando abrem no **Edge ou Chrome do seu computador**:
+   - uma janela abre e visita os sites sozinha (página inicial, 1 de pagamento e 1 de produto);
+   - a análise é a mesma do robô, inclusive o que o site só mostra depois de rodar o JavaScript;
+   - se um site mostrar **"Confirme que é humano"**, o programa apita e **você clica na caixa** dentro da
+     janela. Para pular um site, aperte Enter na tela do programa. Se você não responder duas vezes, ele para de
+     pedir e pula os próximos;
+   - na primeira vez, o programa instala o componente Playwright (~40 MB). Ele usa o Edge/Chrome que você já tem,
+     com um perfil separado em `dados\navegador`, sem misturar com suas senhas, abas ou histórico.
+
+O que o programa **não faz**: disfarçar o robô, resolver CAPTCHA sozinho, usar serviço de quebra de CAPTCHA ou
+trocar de IP para enganar o site. O navegador se apresenta como "controlado por software de teste". Alguns
+sites recusam até assim e continuam em **Verificar manualmente**. Nesse caso, abra o site no seu navegador normal.
+
+Para reabrir os bloqueados de uma varredura que já terminou, escolha **"Reabrir no navegador…"** na primeira
+pergunta do assistente. Funciona também com a planilha de exemplo `resultados/prospeccao_rede.xlsx`.
+
 ## A planilha
 
 | Aba | O que tem |
 |---|---|
+| **Rede - monitor** (gateway - produto) | lojas que usam o gateway e vendem o produto, com exemplos e links |
 | **Rede - suplementos** (gateway - nicho) | lojas do nicho que usam o gateway — verde = sim, amarelo = provável |
 | **Rede - outros nichos** | lojas com o gateway que não são do nicho: prospects extras que a varredura achou |
-| **Verificar manualmente** | sites que bloqueiam robôs — clique no site e olhe as formas de pagamento no rodapé |
+| **Verificar manualmente** | sites que bloquearam o robô e o navegador — clique no site e olhe as formas de pagamento no rodapé |
 | **Legenda** | o que significa cada coluna e cada rótulo |
 
 ### "sim" e "provável" (antes: forte / média / fraca)
@@ -83,17 +144,17 @@ instalados (aparecem como "provável").
 
 ## Bom saber
 
-- **Lojas Wbuy** (ex.: windistribuidora.com) mostram a qualquer robô a tela "Verificando acesso à loja…", e o
-  programa **não contorna** essa proteção. Elas vão para **Verificar manualmente** (as plataformas com
-  integração nativa com a Rede — Wbuy, Tray, iSET, Webstore, Fastcommerce — vêm primeiro). Basta abrir no
-  navegador e olhar o rodapé.
+- **Lojas Wbuy** (ex.: windistribuidora.com) mostram a qualquer robô a tela "Verificando acesso à loja…". Com o
+  navegador ligado, você clica na verificação e o programa lê a loja. Sem ele, elas vão para **Verificar
+  manualmente**. As plataformas com integração nativa com a Rede (Wbuy, Tray, iSET, Webstore, Fastcommerce) vêm
+  primeiro nessa aba.
 - A Rede é minoria nas lojas virtuais: a maioria usa intermediadores (Mercado Pago, PagBank, Pagar.me…).
   Para achar mais lojas com Rede, verifique **mais sites** (opção automática completa ou busca ampla).
 - Muitas lojas só mostram a adquirente dentro do checkout; quando não há sinal público, não dá para descobrir.
 - O robô respeita `robots.txt` e lê no máximo 5 páginas por loja: a inicial, páginas de pagamento ou
   institucionais e 1 produto. Também consulta o que o próprio site já usa: nas lojas WordPress, `/wp-json/` e o
-  carrinho vazio; na Tray, a tabela "Formas de pagamento" do produto. Rodar da sua conexão normal (não de
-  servidor em nuvem) reduz os bloqueios.
+  carrinho vazio; na Tray, a tabela "Formas de pagamento" do produto; na busca por produto, o mapa do site.
+  Rodar da sua conexão normal (não de servidor em nuvem) reduz os bloqueios.
 - Para a abordagem comercial, siga a LGPD (legítimo interesse e opção de descadastro).
 
 ## Resultados já prontos (varreduras de exemplo)
@@ -120,6 +181,14 @@ python -m prospector.scraper sites.txt --nicho suplementos --alvo Rede --so-loja
 ```
 
 ```bash
+python -m prospector.scraper sites.txt --produto monitor --alvo Rede --so-lojas --navegador -o resultados/monitor
+```
+
+```bash
+python -m prospector.navegador resultados/prospeccao_rede.xlsx --alvo Rede -o resultados/bloqueados
+```
+
+```bash
 python -m prospector.compilar resultados/varredura.json -o resultados/planilha.xlsx --alvo Rede --nicho suplementos
 ```
 
@@ -129,10 +198,16 @@ python tests/test_deteccao.py
 
 - **`discover crux`**: sem `--nicho` lista lojas de qualquer nicho; `--amplo` inclui os demais sites;
   `--meses 2` junta os meses mais recentes da lista; a lista baixada fica em `dados/`.
-- **`scraper`**: `--alvo`, `--nicho`, `--so-lojas`, `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`,
-  `--formatos csv,xlsx,json`, `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado).
-- **`compilar`**: `--nicho` separa "do nicho" e "outros nichos"; `--so-alvo` deixa só as abas do gateway.
+- **`scraper`**: `--alvo` (ou `todos`), `--nicho`, `--produto`, `--produto-quando alvo|todos`, `--so-lojas`,
+  `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`, `--formatos csv,xlsx,json`, `--sem-repetir` (sem 2ª
+  tentativa), `--navegador`, `--navegador-oculto`, `--navegador-espera 90`,
+  `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado).
+- **`navegador`**: reabre os bloqueados de um `.json`, de uma planilha (aba "Verificar manualmente") ou de uma
+  lista `.txt`; `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
+- **`compilar`**: `--nicho` separa "do nicho" e "outros nichos"; `--produto` cria a aba "gateway - produto";
+  `--so-alvo` deixa só as abas do gateway.
 - **Outras fontes do `discover`**: `tranco`, `busca` (precisa de chave de API de buscador) e `urlscan`.
 - **Onde editar**: nichos e palavras ficam em `prospector/nichos.py`; gateways e assinaturas, em
   `prospector/signatures.py`; a separação por meio de pagamento (Pix, cartão, parcelas…), em
-  `prospector/meios.py`.
+  `prospector/meios.py`; a busca por produto, em `prospector/produto.py`; o modo navegador, em
+  `prospector/navegador.py`.

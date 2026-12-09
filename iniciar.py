@@ -1,4 +1,5 @@
-"""Assistente simples: pergunta nicho e gateway, acha as lojas, varre e abre a planilha.
+"""Assistente simples: pergunta o que procurar (um produto, um nicho ou todas as lojas) e o gateway, acha as
+lojas, varre e abre a planilha.
 
 Rode com dois cliques em INICIAR.bat (Windows) ou:  python iniciar.py
 """
@@ -9,13 +10,16 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 from prospector import compilar, discover, scraper
 from prospector import signatures as S
 from prospector.nichos import NICHOS, NichoMatcher
+from prospector.produto import Produto
 
 PASTA = Path(__file__).resolve().parent
+QUALQUER = "Qualquer gateway (mostra qual cada loja usa)"
 
 
 class Cancelado(Exception):
@@ -32,19 +36,43 @@ def perguntar(texto: str, padrao: str = "") -> str:
     return resp or padrao
 
 
-def escolher(titulo: str, opcoes: list[str], padrao: int = 1, livre: str | None = None) -> str:
+def _chave(s: str) -> str:
+    """'REDE' → 'rede'; 'Pagar.me' → 'pagarme': para aceitar o nome digitado de qualquer jeito."""
+    s = unicodedata.normalize("NFKD", s.lower())
+    return re.sub(r"[^a-z0-9]", "", "".join(c for c in s if not unicodedata.combining(c)))
+
+
+def escolher(titulo: str, opcoes: list[str], padrao: int = 1, livre: str | None = None,
+             por_nome: bool = False) -> str:
     print(f"\n{titulo}")
     for i, op in enumerate(opcoes, 1):
         print(f"  {i:>2}) {op}")
     if livre:
         print(f"   0) {livre}")
+    dica = "Digite o número (ou o nome) e aperte Enter" if por_nome else "Digite o número e aperte Enter"
     while True:
-        r = perguntar("Digite o número e aperte Enter", str(padrao))
+        r = perguntar(dica, str(padrao))
         if r.isdigit() and 1 <= int(r) <= len(opcoes):
             return opcoes[int(r) - 1]
         if livre and r == "0":
             return ""
-        print(f"  Opção inválida. Digite um número de {0 if livre else 1} a {len(opcoes)} e aperte Enter.")
+        if por_nome and r and not r.isdigit():
+            k = _chave(r)
+            achou = ([op for op in opcoes if _chave(op) == k] or [op for op in opcoes if _chave(op).startswith(k)]
+                     or [op for op in opcoes if k in _chave(op)])
+            if len(achou) == 1:
+                print(f"  → {achou[0]}")
+                return achou[0]
+            if len(achou) > 1:
+                print("  Mais de uma opção combina: " + ", ".join(achou) + ". Digite o número.")
+                continue
+        print(f"  Opção inválida. Digite um número de {0 if livre else 1} a {len(opcoes)}"
+              + (" ou o nome" if por_nome else "") + " e aperte Enter.")
+
+
+def sim_nao(texto: str, padrao: bool = True) -> bool:
+    r = perguntar(f"{texto} (s/n)", "s" if padrao else "n").lower()
+    return r.startswith(("s", "y"))
 
 
 def abrir(arquivo: Path):
@@ -62,43 +90,143 @@ def abrir(arquivo: Path):
 SITES_POR_MINUTO = 200  # média medida com 24 processos (varia com a internet e com os sites)
 
 
-def _tempo(n: int) -> str:
-    minutos = max(1, round(n / SITES_POR_MINUTO))
+def _tempo(n: int, por_minuto: int = SITES_POR_MINUTO) -> str:
+    minutos = max(1, round(n / por_minuto))
     return f"{minutos} min" if minutos < 60 else f"{minutos // 60} h {minutos % 60:02d} min"
+
+
+def _slug(texto: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", unicodedata.normalize("NFKD", texto.lower())
+                  .encode("ascii", "ignore").decode()).strip("_")[:30] or "busca"
+
+
+def pedir_produto() -> Produto:
+    print("\nDigite o produto que a loja precisa vender. Exemplos: monitor | whey | cadeira gamer")
+    print("Para mais de um, separe por vírgula: monitor, notebook")
+    while True:
+        txt = perguntar("Produto")
+        try:
+            return Produto(txt)
+        except ValueError:
+            print("  Digite pelo menos uma palavra.")
+
+
+def escolher_gateway(com_qualquer: bool) -> str:
+    gateways = list(S.GATEWAYS) + ([QUALQUER] if com_qualquer else [])
+    alvo = escolher("Qual gateway/adquirente a loja deve usar? Digite o número ou o nome (ex.: Rede)", gateways,
+                    padrao=gateways.index("Rede") + 1, por_nome=True)
+    return "todos" if alvo == QUALQUER else alvo
+
+
+def _sem_repetidos(listas: list[list[str]]) -> list[list[str]]:
+    vistos: set[str] = set()
+    out = []
+    for lista in listas:
+        nova = []
+        for s in lista:
+            h = re.sub(r"^https?://(?:www\.)?", "", s.strip().lower()).strip("/")
+            if h and h not in vistos:
+                vistos.add(h)
+                nova.append(s)
+        out.append(nova)
+    return out
+
+
+def reabrir_bloqueados():
+    """Abre no navegador os sites que bloquearam o robô numa varredura anterior e refaz a planilha."""
+    from prospector import navegador as NV
+
+    print("\nProcurando varreduras anteriores…")
+    fontes = sorted((PASTA / "resultados").glob("*/varredura.json"), key=lambda p: -p.stat().st_mtime)
+    fontes += sorted((PASTA / "resultados").glob("*.xlsx"))
+    opcoes: list[tuple[str, Path, int]] = []
+    for f in fontes:
+        try:
+            n = len(NV.sites_bloqueados(str(f)))
+        except Exception:
+            continue
+        if n:
+            nome = f.parent.name if f.suffix == ".json" else f.name
+            opcoes.append((f"{nome}: {n} sites bloqueados", f, n))
+    if not opcoes:
+        print("Nenhuma varredura anterior com sites bloqueados.")
+        return
+    escolha = escolher("Qual varredura?", [o[0] for o in opcoes])
+    _, fonte, n = next(o for o in opcoes if o[0] == escolha)
+    alvo = escolher_gateway(com_qualquer=True)
+    txt = perguntar("\nProduto para conferir (ex.: monitor). Só Enter = nenhum")
+    produto = Produto(txt) if txt.strip() else None
+    limite = perguntar(f"Quantos dos {n} sites abrir? (~{_tempo(n, 6)} se nenhum pedir verificação)", str(n))
+    print("\nUma janela do navegador vai abrir e visitar os sites sozinha.")
+    print("Se algum pedir \"Confirme que é humano\", clique na caixa dentro da janela.")
+    print("Para pular um site, aperte Enter aqui. Não feche a janela do navegador.\n")
+    if not NV.instalar():
+        print("Não consegui instalar o componente do navegador (Playwright). Verifique a internet.")
+        return
+    data = f"{datetime.date.today():%Y%m%d}"
+    pasta = fonte.parent if fonte.suffix == ".json" else PASTA / "resultados" / f"bloqueados_{data}"
+    pasta.mkdir(parents=True, exist_ok=True)
+    saida = pasta / f"navegador_{data}"
+    args = [str(fonte), "-o", str(saida), "--alvo", alvo, "--formatos", "json"]
+    if limite.isdigit() and int(limite) > 0:
+        args += ["--limite", limite]
+    if produto:
+        args += ["--produto", produto.texto, "--produto-quando", "todos" if alvo == "todos" else "alvo"]
+    NV.main(args)
+    jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(saida) + ".json"]
+    planilha = pasta / f"prospeccao_{_slug(produto.texto if produto else pasta.name)}_{_slug(alvo)}_navegador.xlsx"
+    pl_args = jsons + ["-o", str(planilha), "--alvo", alvo]
+    if produto:
+        pl_args += ["--produto", produto.texto]
+    planilha = compilar.main(pl_args)
+    print(f"\nPRONTO! Planilha: {planilha}")
+    abrir(planilha)
 
 
 def main():
     print("=" * 64)
-    print("  PROSPECÇÃO DE LOJAS POR NICHO E GATEWAY DE PAGAMENTO")
+    print("  PROSPECÇÃO DE LOJAS POR PRODUTO, NICHO E GATEWAY DE PAGAMENTO")
     print("=" * 64)
     print("  Responda cada pergunta digitando o número e apertando Enter.")
     print("  Só Enter = usa a opção sugerida. Para sair: feche a janela.")
 
-    # 1) Nicho
-    todos = "qualquer nicho (todas as lojas)"
-    nicho = escolher("Qual nicho de lojas?", list(NICHOS) + [todos], padrao=1,
-                     livre="Outro (digitar minhas palavras-chave)")
-    if nicho == todos:
-        nicho = None
-    elif not nicho:
-        nicho = perguntar("Palavras-chave separadas por vírgula (ex.: racao,petshop,aquario)")
+    # 1) O que procurar
+    modos = [
+        "Por PRODUTO: você digita o que a loja vende (ex.: monitor)",
+        "Por NICHO (suplementos, pet, moda…)",
+        "Todas as lojas (qualquer nicho)",
+        "Reabrir no navegador os sites que bloquearam o robô numa varredura anterior",
+    ]
+    modo = escolher("Como você quer procurar as lojas?", modos)
+    if modo == modos[3]:
+        reabrir_bloqueados()
+        return
+    produto: Produto | None = None
+    nicho: str | None = None
+    if modo == modos[0]:
+        produto = pedir_produto()
+    elif modo == modos[1]:
+        nicho = escolher("Qual nicho de lojas?", list(NICHOS), padrao=1, livre="Outro (digitar minhas palavras-chave)")
         if not nicho:
-            print("Nenhuma palavra informada. Saindo.")
-            return
+            nicho = perguntar("Palavras-chave separadas por vírgula (ex.: racao,petshop,aquario)")
+            if not nicho:
+                print("Nenhuma palavra informada. Saindo.")
+                return
 
     # 2) Gateway
-    gateways = list(S.GATEWAYS)
-    alvo = escolher("Qual gateway/adquirente você procura?", gateways, padrao=gateways.index("Rede") + 1)
+    alvo = escolher_gateway(com_qualquer=produto is not None)
+    todos = alvo == "todos"
+    ritmo = SITES_POR_MINUTO // 2 if (produto and todos) else SITES_POR_MINUTO
 
     # 3) Fonte das lojas
     fontes = [
-        "Automática (recomendado): sites com o nicho no nome + lojas e distribuidoras em geral",
+        "Automática (recomendado): lojas e distribuidoras dos sites mais acessados do Brasil",
         "Busca ampla: também sites sem 'loja/store/distribuidora' no nome (muito mais sites, demora horas)",
         "Minha própria lista (.txt com um site por linha)",
     ]
     fonte = escolher("De onde vêm as lojas?", fontes)
-    nome = re.sub(r"[^a-z0-9]+", "_", (nicho or "todas").lower()).strip("_")[:30]
-    alvo_slug = re.sub(r"[^a-z0-9]+", "", alvo.lower())
+    nome = _slug(produto.texto if produto else (nicho or "todas"))
+    alvo_slug = _slug(alvo).replace("_", "")
     pasta = PASTA / "resultados" / f"{nome}_{alvo_slug}_{datetime.date.today():%Y%m%d}"
     pasta.mkdir(parents=True, exist_ok=True)
     lista = pasta / "sites.txt"
@@ -112,12 +240,20 @@ def main():
         sugestao = len(sites)
     else:
         amplo = fonte == fontes[1]
+        conhecidas = discover.lojas_conhecidas(None if todos else alvo) if produto else []
         print("\nBaixando a lista de sites mais acessados no Brasil (1-2 min na primeira vez)…")
-        matcher = NichoMatcher.from_arg(nicho) if nicho else None
+        matcher = produto or (NichoMatcher.from_arg(nicho) if nicho else None)
         c0, c1, c2 = discover.crux_camadas("br", None, matcher, amplo=amplo)
-        sites = c0 + c1 + c2
+        conhecidas, c0, c1, c2 = _sem_repetidos([conhecidas, c0, c1, c2])
+        sites = conhecidas + c0 + c1 + c2
         print()
-        if nicho:
+        if conhecidas:
+            quem = f"usam {alvo}" if not todos else "têm gateway identificado"
+            print(f"  {len(conhecidas):>7} lojas que já {quem} (de varreduras anteriores): vêm primeiro")
+        if produto:
+            print(f"  {len(c0):>7} sites com \"{produto.texto}\" no nome")
+            print(f"  {len(c1):>7} lojas e distribuidoras em geral (o produto é conferido em cada loja)")
+        elif nicho:
             print(f"  {len(c0):>7} sites com o nicho no nome")
             print(f"  {len(c1):>7} lojas e distribuidoras em geral (o nicho é confirmado abrindo cada site)")
         else:
@@ -128,21 +264,29 @@ def main():
         if not sites:
             print("Nenhum site encontrado. Tente outras palavras-chave.")
             return
-    print(f"\n{len(sites)} sites no total. Os mais acessados são verificados primeiro.")
-    print(f"Tempo estimado para {sugestao}: ~{_tempo(sugestao)} (referência: 1000 sites ≈ {_tempo(1000)}, "
-          f"5000 ≈ {_tempo(5000)}).")
+    print(f"\n{len(sites)} sites no total. Os mais promissores e mais acessados são verificados primeiro.")
+    print(f"Tempo estimado para {sugestao}: ~{_tempo(sugestao, ritmo)} (referência: 1000 sites ≈ "
+          f"{_tempo(1000, ritmo)}, 5000 ≈ {_tempo(5000, ritmo)}).")
     print("A planilha vai sendo atualizada durante a varredura: dá para abrir antes de terminar.")
     limite = perguntar("Quantos sites verificar?", str(sugestao))
     if limite.isdigit() and int(limite) > 0:
         sites = sites[: int(limite)]
     lista.write_text("\n".join(sites) + "\n", encoding="utf-8")
 
-    # 4) Varredura (a planilha é refeita a cada 500 sites; pode abrir quando quiser)
+    # 4) Sites que bloqueiam o robô
+    print("\nAlguns sites recusam robôs. No fim da varredura o programa tenta de novo, mais devagar.")
+    print("Os que ainda recusarem podem ser abertos no seu navegador (Edge ou Chrome): uma janela abre e visita")
+    print("os sites sozinha; se algum pedir \"Confirme que é humano\", você clica na caixa.")
+    usar_navegador = sim_nao("Abrir esses sites no navegador no fim?", True)
+
+    # 5) Varredura (a planilha é refeita a cada 500 sites; pode abrir quando quiser)
     planilha = pasta / f"prospeccao_{nome}_{alvo_slug}.xlsx"
     bruto = pasta / "varredura"
     args_planilha = [str(bruto) + ".json", "-o", str(planilha), "--alvo", alvo, "--so-alvo"]
     if nicho:
         args_planilha += ["--nicho", nicho]
+    if produto:
+        args_planilha += ["--produto", produto.texto]
 
     def atualizar_planilha():
         try:
@@ -150,21 +294,30 @@ def main():
         except Exception:  # nunca interrompe a varredura por causa da planilha
             pass
 
-    print(f"\nVerificando {len(sites)} sites (~{_tempo(len(sites))}). Pode deixar a janela aberta.")
+    print(f"\nVerificando {len(sites)} sites (~{_tempo(len(sites), ritmo)}). Pode deixar a janela aberta.")
     print(f"Planilha (atualizada a cada 500 sites): {planilha}\n")
     args = [str(lista), "--alvo", alvo, "--so-lojas", "--tela-so-alvo", "-w", "24", "-o", str(bruto),
             "--formatos", "json"]
     if nicho:
         args += ["--nicho", nicho]
+    if produto:
+        args += ["--produto", produto.texto]
+    if usar_navegador:
+        args += ["--navegador"]
     scraper.main(args, ao_salvar=atualizar_planilha)
 
-    # 5) Planilha final
+    # 6) Planilha final
     print()
     planilha = compilar.main(args_planilha)
     print("\n" + "=" * 64)
     print(f"  PRONTO! Planilha: {planilha}")
-    print("  Abas: lojas com o gateway" + (" (no nicho e em outros nichos)" if nicho else "")
-          + ", sites para verificar no navegador e Legenda.")
+    if produto and not todos:
+        print(f"  Aba \"{alvo} - {produto.texto}\": lojas com {alvo} que vendem {produto.texto}.")
+    elif produto:
+        print(f"  Aba \"{produto.texto}\": lojas que vendem {produto.texto}, com o gateway de cada uma.")
+    else:
+        print("  Abas: lojas com o gateway" + (" (no nicho e em outros nichos)" if nicho else "")
+              + ", sites para verificar no navegador e Legenda.")
     print("  Colunas pix / cartao_credito / cartao_parcelado / boleto…: qual gateway faz cada meio.")
     print("=" * 64)
     abrir(planilha)
