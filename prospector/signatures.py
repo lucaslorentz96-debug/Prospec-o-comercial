@@ -35,10 +35,11 @@ GATEWAYS = {
         "texto": [r"\b(?:e\.Rede|e-Rede|eRede|Redecard|Itaú Rede|Rede Itaú)\b", r"(?<![A-Za-zÀ-ú.-])Rede(?![A-Za-zÀ-ú])(?! (?!Itaú)[A-ZÀ-Ú][a-zà-ú]+)(?! [&e] )"],
         # frases inequívocas no texto (contam como evidência média = "sim")
         "texto_forte": [
-            r"(?:processad[ao]s?|intermediad[ao]s?|realizad[ao]s?|feit[ao]s?)(?: [\wÀ-ú]+){0,3} (?:pel[ao]|via|através d[ao]) (?:adquirente )?(?:e\.?Rede|Rede|Redecard)\b",
-            r"\b(?:adquirente|credenciadora|gateway)(?: de pagamento)?:? (?:e\.?Rede|Rede|Redecard)\b",
-            r"\bportal (?:da )?Rede\b(?! (?-i:[A-ZÀ-Ú]))", r"\bmaxiPago\b",  # não "Portal Rede Vitória" (TV)
-            r"por intermédio d[ao] (?:plataforma |empresa |adquirente )?(?:[\wÀ-ú.]+ e )?(?:e\.?Rede|Rede|Redecard)\b",
+            # o nome tem de vir com maiúscula: "realizado através da rede bancária/pública" não conta
+            r"(?:processad[ao]s?|intermediad[ao]s?|realizad[ao]s?|feit[ao]s?)(?: [\wÀ-ú]+){0,3} (?:pel[ao]|via|através d[ao]) (?:adquirente )?(?-i:e\.?Rede|Rede|REDE|Redecard|REDECARD)\b",
+            r"\b(?:adquirente|credenciadora|gateway)(?: de pagamento)?:? (?-i:e\.?Rede|Rede|REDE|Redecard|REDECARD)\b",
+            r"\bportal (?:da )?(?-i:Rede|REDE)\b(?! (?-i:[A-ZÀ-Ú]))", r"\bmaxiPago\b",  # não "Portal Rede Vitória" (TV)
+            r"por intermédio d[ao] (?:plataforma |empresa |adquirente )?(?:[\wÀ-ú.]+ e )?(?-i:e\.?Rede|Rede|REDE|Redecard|REDECARD)\b",
         ],
     },
     "Cielo": {
@@ -171,7 +172,9 @@ REDE_FALSE_POSITIVE = re.compile(
     r"rede[\s_-]?(?:globo|bahia|tv|record|vida|minas|amaz[oô]nica|sul|bandeirantes|clube|gazeta|massa|anhanguera|"
     r"vit[oó]ria|mundial|de computadores)|"
     r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede|"
-    r"contato[\s_-]*(?:e[\s_-]*)?rede|atendimento[\s_-]*rede",
+    r"contato[\s_-]*(?:e[\s_-]*)?rede|atendimento[\s_-]*rede|"
+    r"rede[\s_-]*(?:banc[aá]ria|p[uú]blica|de telefonia|de internet|de dados|de telecomunica|de esgoto|de [aá]gua)|"
+    r"cabeamento|cabos?[\s_-]+rede",
     re.I,
 )
 
@@ -185,7 +188,7 @@ OUTRAS_ADQUIRENTES = re.compile(
 
 # Nomes de arquivo de produtos de informática/elétrica com "rede" (cabo-de-rede.jpg, placa_rede.png…).
 REDE_FP_ARQUIVO = re.compile(
-    r"(?:cabos?|placas?|switch(?:es|s)?|adaptador(?:es)?|conector(?:es)?|tomadas?|roteador(?:es)?|"
+    r"(?:cabos?|cabeamento|placas?|switch(?:es|s)?|adaptador(?:es)?|conector(?:es)?|tomadas?|roteador(?:es)?|"
     r"alicate|testador|crimpador|patch)[\s_-]+(?:de[\s_-]+)?rede",
     re.I,
 )

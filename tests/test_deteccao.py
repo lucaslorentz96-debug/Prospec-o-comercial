@@ -67,6 +67,11 @@ def test_frases_de_texto():
     assert _rede("<p>transações financeiras realizadas pela rede de computadores com cartão</p>") == "nao"
     assert _rede("<p>processamento de pagamentos: PagarMe, MercadoPago, Braspag, Cielo, GetNet, eRede, SafraPay</p>") == "nao"
     assert _rede("<p>pagamento entre o Gateway e o Adquirente (Cielo, Redecard, Elavon, etc)</p>") == "nao"
+    # "rede" substantivo comum (casos reais da releitura)
+    assert _rede("<p>Após gerar o boleto, o pagamento poderá ser realizado através da rede bancária.</p>") == "nao"
+    assert _rede("<p>O acesso será realizado através da rede pública de telefonia.</p>") == "nao"
+    assert _rede("<p>6 x de R$ 266,50 Sem juros no cartão LANÇAMENTO Cabo Rede NMEA2000</p>") == "nao"
+    assert _rede('<div class="menu-pagamento"><img src="/c/categoria_7.png" alt="Cabeamento de Rede"></div>') == "nao"
 
 
 def test_plugin_wordpress_no_html():
