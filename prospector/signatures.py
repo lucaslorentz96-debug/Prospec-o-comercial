@@ -162,7 +162,8 @@ REDE_FALSE_POSITIVE = re.compile(
     r"roteador|repetidor|rede \d+/\d+|mbps|gigabit|rj-?45|cat ?\d|keystone|tomada|\busb\b|hdmi|bluetooth|wi-?fi|duplex|impressora|lga ?\d+|ddr\d|rede (?:wireless|sem fio|mesh|lan|ethernet)|conector(?:es)? de rede|rack|patch|"
     r"linkedin|instagram|facebook|twitter|youtube|tiktok|whatsapp|pinterest|telegram|share|compartilh|enviar|"
     r"rede[\s_-]?(?:globo|bahia|tv|record|vida|minas|amaz[oô]nica|sul|bandeirantes|clube|gazeta|massa|anhanguera)|"
-    r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede",
+    r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede|"
+    r"contato[\s_-]*(?:e[\s_-]*)?rede|atendimento[\s_-]*rede",
     re.I,
 )
 

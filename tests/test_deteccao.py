@@ -50,6 +50,15 @@ def test_nao_confunde_redes_sociais_e_cabo_de_rede():
     assert _rede('<p>Compre cabos de rede e switches de rede 10/100 Mbps com cartão de crédito.</p>') == "nao"
 
 
+def test_bloco_de_contato_no_mesmo_rodape_do_titulo_pagamento():
+    # caso real (realsuplementos): div "contato-rede" = Atendimento + redes sociais, ao lado de "Formas de pagamento"
+    html = """<footer class="footer"><div class="container">
+      <div class="cols"><h4>Formas de pagamento</h4><img src="/img/visa.png" alt="Visa"></div>
+      <div class="cols flex justify-between contato-rede"><div class="title">Atendimento</div></div>
+    </div></footer>"""
+    assert _rede(html) == "nao"
+
+
 def test_plugin_wordpress_no_html():
     html = '<link rel="stylesheet" href="/wp-content/plugins/loja5-woo-novo-erede/assets/css/x.css">'
     assert _rede(html) == "sim"

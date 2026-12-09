@@ -182,7 +182,8 @@ def _img_contexts(soup: BeautifulSoup):
         cls = el.get("class") or []
         cls = " ".join(cls) if isinstance(cls, list) else str(cls)
         is_img = el.name in _IMG_TAGS
-        if not is_img and not (_HINT_CLASS.search(cls) or S.ANY_MEDIA.search(cls.lower())):
+        hint = bool(_HINT_CLASS.search(cls))  # classe de ícone: bandeira-rede, ico-rede, logo-cielo…
+        if not is_img and not hint and not S.ANY_MEDIA.search(cls.lower()):
             continue
         parts, dirs = [], []
         attrs = ("src", "data-src", "data-lazy-src", "data-original", "href", "xlink:href") if is_img else ()
@@ -227,7 +228,10 @@ def _img_contexts(soup: BeautifulSoup):
             if node.name == "footer":
                 anc.append("footer")
         ctx = own + " " + " ".join(anc).lower()
-        strict = bool(PAY_CONTEXT_STRICT.search(ctx)) or in_sec or any(S.PAY_PATH.search(d) for d in dirs)
+        strict_attr = bool(PAY_CONTEXT_STRICT.search(ctx))
+        if not is_img and not hint and not strict_attr:
+            continue  # div/span com nome de gateway na classe (ex.: "contato-rede") só vale em bloco de pagamento
+        strict = strict_attr or ((is_img or hint) and (in_sec or any(S.PAY_PATH.search(d) for d in dirs)))
         yield own, strict or bool(PAY_CONTEXT.search(ctx)), strict
 
 
