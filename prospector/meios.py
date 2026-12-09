@@ -310,6 +310,9 @@ def tray_formas(soup) -> tuple[list[tuple[str, str, int]], bool, dict[str, tuple
         sj = next((i for i, t in enumerate(val) if not re.search(r"(?i)sem juros|sem tarifa", t)), len(val))
         m = _ALT_MEIO_GW.match(rotulo)
         meio, gw = (meio_do_texto(m.group(1)), gateway_conhecido(m.group(2))) if m else (meio_do_texto(rotulo), None)
+        if m and meio and not gw and re.search(r"[A-Za-zÀ-ú]{3}", m.group(2)) \
+                and not re.search(r"(?i)juros|parcel|vista|\d+\s*x", m.group(2)):
+            gw = nome_gateway(m.group(2))  # gateway fora da lista (ex.: "Cartão de Crédito - Pagali")
         if meio and gw:
             out.append(("parcelado_sem_cartao" if gw in PARCELADORES else meio, gw, EXATO))
             if meio == "cartao_credito":

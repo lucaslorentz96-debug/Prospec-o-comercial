@@ -37,7 +37,8 @@ def _still_valid(row: dict, alvo: str) -> bool:
     if row.get("usa_alvo") == "nao" or alvo != "Rede":
         return row.get("usa_alvo") != "nao"
     ev = row.get("evidencia_alvo", "")
-    strong = re.search(r"checkout|plugin|woo-rede|userede|maxipago|integration-rede|integracao-erede", ev, re.I)
+    strong = re.search(r"checkout|plugin|meio de pagamento ativo|woo-rede|userede|maxipago|integration-rede|"
+                       r"integracao-erede", ev, re.I)
     if strong:
         return True
     parts = [p for p in ev.split(" | ") if p]

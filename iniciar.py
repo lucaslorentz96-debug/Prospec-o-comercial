@@ -165,6 +165,7 @@ def main():
     print(f"  PRONTO! Planilha: {planilha}")
     print("  Abas: lojas com o gateway" + (" (no nicho e em outros nichos)" if nicho else "")
           + ", sites para verificar no navegador e Legenda.")
+    print("  Colunas pix / cartao_credito / cartao_parcelado / boleto…: qual gateway faz cada meio.")
     print("=" * 64)
     abrir(planilha)
 
