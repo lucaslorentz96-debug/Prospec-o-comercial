@@ -18,8 +18,8 @@ if errorlevel 1 (
 )
 
 if not exist ".instalado" (
-    echo Instalando dependencias, so na primeira vez...
-    python -m pip install --quiet --disable-pip-version-check -r requirements.txt
+    echo Instalando dependencias, so na primeira vez. Aguarde...
+    python -m pip install --quiet --disable-pip-version-check --no-warn-script-location -r requirements.txt
     if errorlevel 1 (
         echo Falha ao instalar dependencias. Verifique sua internet e tente de novo.
         pause
@@ -28,6 +28,8 @@ if not exist ".instalado" (
     echo ok> .instalado
 )
 
+cls
 python iniciar.py
 echo.
-pause
+echo Pressione qualquer tecla para fechar.
+pause >nul

@@ -1,0 +1,42 @@
+[
+ {
+  "site": "https://essentialnutrition.com.br/",
+  "url_final": "https://www.essentialnutrition.com.br/",
+  "status": "ok",
+  "titulo": "Essential Nutrition: Produtos para sua saúde e bem estar",
+  "descricao": "Líder em produtos para Nutrição, Saúde e Bem-Estar. Encontre as melhores opções para potencializar sua performance e alcançar resultados.",
+  "nicho": "nutri; nutrition",
+  "loja_virtual": "sim",
+  "alvo": "Rede",
+  "usa_alvo": "nao",
+  "evidencia_alvo": "",
+  "gateways": "Adyen (forte); Pagaleve (Pix parcelado) (forte)",
+  "plataforma": "Magento/Adobe",
+  "emails": "contato@essentialnutrition.com.br; privacidade@essentialnutrition.com.br",
+  "telefones": "48 9 8807 6983; (48) 98807-6983",
+  "whatsapp": "5548988076983",
+  "instagram": "essential_nutrition",
+  "cnpj": "17.979.609/0001-57; 06.354.562/0001-10; 32.295.954/0001-65; 34.600.406/0001-27",
+  "paginas_lidas": 5
+ },
+ {
+  "site": "https://gsuplementos.com.br/",
+  "url_final": "https://www.gsuplementos.com.br/",
+  "status": "ok",
+  "titulo": "Suplementos: comprar suplementos alimentares é na Growth!",
+  "descricao": "Na Growth Supplements, além de contar com os menores preços você pode comprar em 6x sem juros no cartão ou com 10% de desconto no boleto ou PIX. Confira!",
+  "nicho": "growth; suplement",
+  "loja_virtual": "sim",
+  "alvo": "Rede",
+  "usa_alvo": "nao",
+  "evidencia_alvo": "",
+  "gateways": "Mercado Pago (media); PayPal (media)",
+  "plataforma": "",
+  "emails": "sac@growthsupplements.com.br; comunidade.mkt@grwt.com.br; growth@novapr.com.br",
+  "telefones": "+551130033994",
+  "whatsapp": "",
+  "instagram": "growthsupplements",
+  "cnpj": "10.832.644/0001-08",
+  "paginas_lidas": 4
+ }
+]

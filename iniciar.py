@@ -18,9 +18,17 @@ from prospector.nichos import NICHOS, NichoMatcher
 PASTA = Path(__file__).resolve().parent
 
 
+class Cancelado(Exception):
+    pass
+
+
 def perguntar(texto: str, padrao: str = "") -> str:
-    sufixo = f" [{padrao}]" if padrao else ""
-    resp = input(f"{texto}{sufixo}: ").strip()
+    sufixo = f" (Enter = {padrao})" if padrao else ""
+    try:
+        resp = input(f"{texto}{sufixo}: ")
+    except EOFError:  # Ctrl+Z / Ctrl+D
+        raise Cancelado
+    resp = resp.replace("\x04", "").replace("\x1a", "").strip()  # ignora ^D / ^Z digitados
     return resp or padrao
 
 
@@ -31,12 +39,12 @@ def escolher(titulo: str, opcoes: list[str], padrao: int = 1, livre: str | None 
     if livre:
         print(f"   0) {livre}")
     while True:
-        r = perguntar("Digite o número", str(padrao))
+        r = perguntar("Digite o número e aperte Enter", str(padrao))
         if r.isdigit() and 1 <= int(r) <= len(opcoes):
             return opcoes[int(r) - 1]
         if livre and r == "0":
             return ""
-        print("  Opção inválida, tente de novo.")
+        print(f"  Opção inválida. Digite um número de {0 if livre else 1} a {len(opcoes)} e aperte Enter.")
 
 
 def abrir(arquivo: Path):
@@ -55,6 +63,8 @@ def main():
     print("=" * 60)
     print("  PROSPECÇÃO DE LOJAS POR NICHO E GATEWAY DE PAGAMENTO")
     print("=" * 60)
+    print("  Responda cada pergunta digitando o número e apertando Enter.")
+    print("  Só Enter = usa a opção sugerida. Para sair: feche a janela.")
 
     # 1) Nicho
     nicho = escolher("Qual nicho de lojas?", list(NICHOS), padrao=1,
@@ -119,5 +129,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except KeyboardInterrupt:
-        print("\nCancelado.")
+    except (KeyboardInterrupt, Cancelado):
+        print("\nCancelado. Abra o INICIAR.bat de novo quando quiser.")
