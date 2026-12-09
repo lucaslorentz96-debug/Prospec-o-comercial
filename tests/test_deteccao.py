@@ -300,3 +300,20 @@ if __name__ == "__main__":
                 falhas += 1
                 print(f"FALHA {nome} {e}")
     sys.exit(1 if falhas else 0)
+
+
+def test_releitura_substitui_leitura_bloqueada_com_outro_destino(tmp_path):
+    from prospector import compilar
+    antiga = [{"site": "https://azloja.com.br/", "status": "bloqueado_antibot", "gateways": "Nuvem Pago (confirmado)",
+               "url_final": "https://loja.acrilzano.com.br/", "nicho": "decoração"}]
+    nova = [{"site": "https://azloja.com.br/", "status": "ok", "gateways": "",
+             "url_final": "https://loja.acrilzano.com.br/"}]
+    falhou = [{"site": "https://azloja.com.br/", "status": "http_403", "gateways": ""}]
+    a, b, c = tmp_path / "a.json", tmp_path / "b.json", tmp_path / "c.json"
+    for arq, linhas in ((a, antiga), (b, nova), (c, falhou)):
+        arq.write_text(compilar.json.dumps(linhas), encoding="utf-8")
+    rows = compilar.load([str(a), str(b)])
+    assert len(rows) == 1 and rows[0]["status"] == "ok" and not rows[0]["gateways"]
+    assert rows[0]["nicho"] == "decoração"
+    rows = compilar.load([str(a), str(b), str(c)])  # nova falha não apaga a leitura boa
+    assert len(rows) == 1 and rows[0]["status"] == "ok"

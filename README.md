@@ -162,8 +162,9 @@ instalados (aparecem como "provável").
 | Arquivo | O que tem |
 |---|---|
 | `resultados/suplementos_rede.xlsx` | suplementos + distribuidoras/atacados (2.858 sites verificados) |
-| `resultados/prospeccao_rede.xlsx` | todas as varreduras feitas até agora (~12 mil sites), com todos os gateways e o gateway de cada meio (Pix, cartão, parcelado, boleto…) |
-| `resultados/lojas_com_rede.csv` | só as lojas com Rede (sim e provável) |
+| `resultados/prospeccao_rede.xlsx` | todas as varreduras feitas até agora (~12,6 mil sites; 4,7 mil com gateway identificado; 40 com Rede), com todos os gateways e o gateway de cada meio (Pix, cartão, parcelado, boleto…) |
+| `resultados/lojas_com_rede.csv` | só as lojas com Rede (32 confirmadas e 8 prováveis) |
+| `resultados/exemplo_rede_monitor.xlsx` | exemplo da busca por produto: lojas com Rede que vendem monitor |
 | `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
 ## Uso avançado (linha de comando)

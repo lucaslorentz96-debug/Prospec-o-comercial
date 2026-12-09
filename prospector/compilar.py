@@ -78,6 +78,7 @@ def _chave(r: dict) -> str:
 
 def load(paths: list[str]) -> list[dict]:
     rows: dict[str, dict] = {}
+    chave_do_site: dict[str, str] = {}  # endereço lido → chave da linha que ele gerou
     for p in paths:
         for r in json.loads(Path(p).read_text(encoding="utf-8")):
             r["site"] = re.sub(r":(?:443|80)(?=/|$)", "", r["site"])  # https://loja.com.br:443/ = https://loja.com.br/
@@ -91,8 +92,19 @@ def load(paths: list[str]) -> list[dict]:
             for velho, novo in ROTULOS_ANTIGOS.items():
                 gw = gw.replace(velho, novo)
             r["gateways"] = gw
-            if NAO_LOJAS.search(key + ".") or NAO_LOJAS.search(_host(r["site"]) + "."):
+            site = _host(r["site"])
+            if NAO_LOJAS.search(key + ".") or NAO_LOJAS.search(site + "."):
                 continue  # marketplaces, plataformas e os próprios gateways não são prospects
+            # O mesmo endereço relido com outro destino (estava bloqueado e agora abriu, ou passou a
+            # redirecionar): a leitura antiga sai, senão a loja aparece duas vezes, uma com dados velhos.
+            antes = chave_do_site.get(site)
+            if antes is not None and antes != key and antes in rows and _host(rows[antes]["site"]) == site:
+                velho = rows[antes]
+                if r.get("status") != "ok" and velho.get("status") == "ok":
+                    continue  # a nova leitura falhou e a antiga não: fica a antiga
+                del rows[antes]
+                if velho.get("nicho") and not r.get("nicho"):
+                    r["nicho"] = velho["nicho"]
             old = rows.get(key)
             # arquivos posteriores prevalecem (passe a varredura mais recente por último),
             # exceto quando a nova leitura falhou e a antiga não
@@ -100,6 +112,7 @@ def load(paths: list[str]) -> list[dict]:
                 if old and old.get("nicho") and not r.get("nicho"):
                     r["nicho"] = old["nicho"]
                 rows[key] = r
+                chave_do_site[site] = key
     return list(rows.values())
 
 
