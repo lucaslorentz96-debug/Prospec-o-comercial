@@ -21,6 +21,7 @@ import argparse
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import signatures as S
 from .discover import NAO_LOJAS
@@ -42,18 +43,48 @@ def _still_valid(row: dict, alvo: str) -> bool:
     return any(not S.REDE_FALSE_POSITIVE.search(p.split(" @ ")[0]) for p in parts)
 
 
+def _conserta(t: str) -> str:
+    """Acentos trocados de leituras antigas: "PreÃ§o" → "Preço"."""
+    if t and re.search("Ã[\u0080-\u00bf\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u2013\u2014\u2018-\u201e\u2020-\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]", t):
+        for enc in ("cp1252", "latin-1"):
+            try:
+                return t.encode(enc).decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                continue
+    return t
+
+
+def _host(url: str) -> str:
+    host = re.sub(r":(?:443|80)$", "", (urlparse(url).netloc or "").lower())
+    return re.sub(r"^www\d?\.", "", host)
+
+
+def _chave(r: dict) -> str:
+    """Identifica a loja: pelo endereço final quando o site foi lido (lojacafearoma → cafearoma = mesma loja).
+
+    Sites bloqueados ficam pelo próprio endereço: todos os da Wbuy terminam na mesma página de verificação.
+    """
+    if r.get("status") == "ok" and r.get("url_final"):
+        return _host(r["url_final"]) or _host(r["site"])
+    return _host(r["site"])
+
+
 def load(paths: list[str]) -> list[dict]:
     rows: dict[str, dict] = {}
     for p in paths:
         for r in json.loads(Path(p).read_text(encoding="utf-8")):
-            key = re.sub(r"^https?://(www\.)?", "", r["site"]).rstrip("/")
+            r["site"] = re.sub(r":(?:443|80)(?=/|$)", "", r["site"])  # https://loja.com.br:443/ = https://loja.com.br/
+            r["titulo"] = re.sub(r"(?i)\s*[-|–:]?\s*(?:verificando acesso|just a moment|attention required).*$", "",
+                                 _conserta(r.get("titulo") or "")).strip()
+            r["descricao"] = _conserta(r.get("descricao") or "")
+            key = _chave(r)
             r.setdefault("usa_alvo", r.pop("usa_rede", "nao"))
             r.setdefault("evidencia_alvo", r.pop("evidencia_rede", ""))
             gw = r.get("gateways", "")
             for velho, novo in ROTULOS_ANTIGOS.items():
                 gw = gw.replace(velho, novo)
             r["gateways"] = gw
-            if NAO_LOJAS.search(key.split("/")[0] + "."):
+            if NAO_LOJAS.search(key + ".") or NAO_LOJAS.search(_host(r["site"]) + "."):
                 continue  # marketplaces, plataformas e os próprios gateways não são prospects
             old = rows.get(key)
             # arquivos posteriores prevalecem (passe a varredura mais recente por último),

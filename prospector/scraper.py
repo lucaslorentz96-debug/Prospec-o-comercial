@@ -88,7 +88,7 @@ def normalize(site: str) -> str:
     if not re.match(r"^https?://", site):
         site = "https://" + site
     p = urlparse(site)
-    return f"{p.scheme}://{p.netloc}/"
+    return f"{p.scheme}://{re.sub(r':(?:443|80)$', '', p.netloc.lower())}/"
 
 
 class Fetcher:
@@ -140,6 +140,22 @@ class Fetcher:
 
     def close(self):
         self.s.close()
+
+
+def _texto(r: requests.Response) -> str:
+    """Decodifica a página. Sites que declaram UTF-8 mas mandam Latin-1 ("Pre\ufffdo") são relidos em cp1252;
+    sem charset no cabeçalho, tenta UTF-8 antes (o padrão do requests, ISO-8859-1, gera "PreÃ§o")."""
+    raw = r.content or b""
+    m = re.search(r"charset=[\"']?([\w-]+)", r.headers.get("content-type", ""), re.I)
+    for enc in ([m.group(1)] if m else []) + ["utf-8", "cp1252"]:
+        try:
+            return raw.decode(enc)
+        except LookupError:
+            continue
+        except UnicodeDecodeError as e:
+            if e.start >= len(raw) - 4:  # página cortada no limite de tamanho, no meio de um caractere
+                return raw.decode(enc, errors="ignore")
+    return raw.decode("utf-8", errors="replace")
 
 
 def _short(v: str, words: int = 4) -> str:
@@ -321,9 +337,15 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
     text = re.sub(r"\s+", " ", soup.get_text(" "))
     for gw, sig in S.GATEWAYS.items():
         for pat in sig.get("texto_forte", []):
-            m = re.search(pat, text, re.I)
-            if m:
-                win = text[max(0, m.start() - 80): m.end() + 80]
+            hit = None
+            for m in re.finditer(pat, text, re.I):
+                near = text[max(0, m.start() - 60): m.end() + 60]
+                if gw == "Rede" and (S.REDE_FALSE_POSITIVE.search(near) or _lista_generica(near)):
+                    continue
+                hit = m
+                break
+            if hit:
+                win = text[max(0, hit.start() - 80): hit.end() + 80]
                 res._gw.setdefault(gw, []).append(("media", f"texto '…{win.strip()[:140]}…' @ {page_url}"))
                 break
         for pat in sig["texto"]:
@@ -332,7 +354,7 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
                 near = text[max(0, m.start() - 60): m.end() + 60]
                 if not TEXT_PAY_WINDOW.search(near):
                     continue
-                if gw == "Rede" and S.REDE_FALSE_POSITIVE.search(win):
+                if gw == "Rede" and (S.REDE_FALSE_POSITIVE.search(win) or _lista_generica(near)):
                     continue
                 res._gw.setdefault(gw, []).append(("fraca", f"texto '…{win.strip()[:140]}…' @ {page_url}"))
                 break
@@ -347,6 +369,11 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
     _add(res, "cnpj", S.CNPJ_RE.findall(text))
     _add(res, "telefones", [t for t in tel_links if t] or S.PHONE_RE.findall(text)[:3])
     return text, links
+
+
+def _lista_generica(trecho: str) -> bool:
+    """'Rede' citada numa lista de adquirentes ("Cielo, Stone, Rede"): texto genérico, não prova de uso."""
+    return len({m.group(0).lower().replace(" ", "") for m in S.OUTRAS_ADQUIRENTES.finditer(trecho)}) >= 2
 
 
 def _payment_links(soup: BeautifulSoup, base_url: str) -> list[str]:
@@ -446,7 +473,7 @@ def _aplica_checkout(res: Result):
     for gw, ids in ativos.items():
         res._gw.setdefault(gw, []).insert(0, ("forte", f"forma de pagamento ativa no checkout ({', '.join(ids[:4])})"))
     for gw, ev in res._gw.items():
-        if gw in ativos or gw not in S.WC_PAYMENT_IDS:
+        if gw in ativos or gw not in S.WC_PAYMENT_IDS or all(lvl == "fraca" for lvl, _ in ev):
             continue
         ev[:] = [("fraca", f"aparece no site (plugin/selo), mas não está entre as formas de pagamento ativas "
                            f"do checkout: {', '.join(res._wc[:6]) or 'nenhuma'}")] + [("fraca", e) for _, e in ev]
@@ -494,7 +521,7 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
     if r is None:
         return res
     res.url_final = r.url
-    html = r.text or ""
+    html = _texto(r)
     antibot = bool(S.ANTIBOT.search(html))
     if r.status_code >= 400 and not antibot:
         res.status = f"http_{r.status_code}"
@@ -504,6 +531,9 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
         res.nicho = nicho.match(url, res.titulo, res.descricao, text)
     if antibot:
         res.status = "bloqueado_antibot"
+        # título da tela de verificação: "WIN DISTRIBUIDORA - Verificando acesso..." → "WIN DISTRIBUIDORA"
+        res.titulo = re.sub(r"(?i)\s*[-|–:]?\s*(?:verificando acesso|just a moment|attention required).*$", "",
+                            res.titulo).strip()
         classify(res, alvo)
         return res
     res.status = "ok"
@@ -524,9 +554,10 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
                 rr = f.get(extra)
             except (PermissionError, requests.RequestException):
                 continue
-            if rr.status_code >= 400 or S.ANTIBOT.search(rr.text or ""):
+            extra_html = _texto(rr)
+            if rr.status_code >= 400 or S.ANTIBOT.search(extra_html):
                 continue
-            analyze_html(rr.text or "", rr.url, res)
+            analyze_html(extra_html, rr.url, res)
             res.paginas_lidas += 1
     classify(res, alvo)
     return res
@@ -656,7 +687,8 @@ def main(argv=None, ao_salvar=None):
     if a.tela_so_alvo:
         print(f"\n\nConcluído: {n} lojas com {a.alvo} confirmada.", file=sys.stderr)
     else:
-        print(f"\nPronto: {n} com {a.alvo} confirmada. Arquivos: {a.saida}.csv / .xlsx / .json", file=sys.stderr)
+        arquivos = " / ".join(f"{a.saida}.{ext}" for ext in formatos)
+        print(f"\nPronto: {n} com {a.alvo} confirmada. Arquivos: {arquivos}", file=sys.stderr)
 
 
 if __name__ == "__main__":

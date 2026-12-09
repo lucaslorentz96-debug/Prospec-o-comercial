@@ -59,6 +59,15 @@ def test_bloco_de_contato_no_mesmo_rodape_do_titulo_pagamento():
     assert _rede(html) == "nao"
 
 
+def test_frases_de_texto():
+    assert _rede("<p>Pagamento processado com segurança pela Rede. Os dados do cartão não ficam no site.</p>") == "sim"
+    assert _rede("<p>Segurança: Transações processadas pela Rede.</p>") == "sim"
+    assert _rede("<p>Fale conosco Portal Rede Vitória Fechar Cotidiano</p>") == "nao"
+    assert _rede("<p>transações financeiras realizadas pela rede de computadores com cartão</p>") == "nao"
+    assert _rede("<p>processamento de pagamentos: PagarMe, MercadoPago, Braspag, Cielo, GetNet, eRede, SafraPay</p>") == "nao"
+    assert _rede("<p>pagamento entre o Gateway e o Adquirente (Cielo, Redecard, Elavon, etc)</p>") == "nao"
+
+
 def test_plugin_wordpress_no_html():
     html = '<link rel="stylesheet" href="/wp-content/plugins/loja5-woo-novo-erede/assets/css/x.css">'
     assert _rede(html) == "sim"
