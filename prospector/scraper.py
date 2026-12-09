@@ -7,7 +7,8 @@ Uso:
 
 Regras de boa conduta embutidas:
   - respeita robots.txt;
-  - no máximo 4 páginas por site (home + páginas de pagamento/institucional);
+  - no máximo 4 páginas por site (home + páginas de pagamento/institucional + 1 produto);
+  - em lojas WordPress, lê só as APIs públicas que o próprio site usa (/wp-json/ e o carrinho vazio);
   - pausa entre requisições ao mesmo site;
   - NÃO contorna proteções anti-bot (Cloudflare/Turnstile etc.): o site é só marcado como "bloqueado_antibot".
 """
@@ -77,6 +78,7 @@ class Result:
     cnpj: str = ""
     paginas_lidas: int = 0
     _gw: dict = field(default_factory=dict, repr=False)
+    _wc: list | None = field(default=None, repr=False)  # formas de pagamento ativas no checkout WooCommerce
 
 
 def normalize(site: str) -> str:
@@ -131,10 +133,10 @@ class Fetcher:
         r._content_consumed = True
         return r
 
-    def get(self, url: str) -> requests.Response:
+    def get(self, url: str, max_bytes: int = MAX_BYTES) -> requests.Response:
         if not self.allowed(url):
             raise PermissionError("robots.txt")
-        return self._raw_get(url)
+        return self._raw_get(url, max_bytes)
 
     def close(self):
         self.s.close()
@@ -144,38 +146,80 @@ def _short(v: str, words: int = 4) -> str:
     return v if len(v.split()) <= words else ""
 
 
+def _pay_sections(soup: BeautifulSoup) -> set[int]:
+    """Blocos que têm um título curto de pagamento ("FORMAS DE PAGAMENTO", "Pague com"…).
+
+    Marca o elemento do título e até 2 níveis acima: assim os selos ao lado do título
+    contam como contexto de pagamento mesmo quando as classes do HTML são genéricas (col-md-3, box…).
+    """
+    marks: set[int] = set()
+    for t in soup.find_all(string=S.PAY_HEADING):
+        node = t.parent
+        if node is None or node.name in ("script", "style", "title", "option", "noscript") or len(t.strip()) > 60:
+            continue
+        for _ in range(3):
+            if node is None or node.name in ("body", "html", "[document]"):
+                break
+            marks.add(id(node))
+            node = node.parent
+    return marks
+
+
+_IMG_TAGS = ("img", "source", "use", "image")
+_HINT_CLASS = re.compile(r"band|flag|pag|pay|card|selo|icon|ico-|logo", re.I)
+
+
 def _img_contexts(soup: BeautifulSoup):
     """Yield (tokens_da_imagem, contexto_de_pagamento_amplo, contexto_de_pagamento_estrito).
 
     tokens = nome do arquivo (sem caminho/query) + alt/title/aria-label curtos + classes.
     Assim "rede" só conta como selo se for o nome do arquivo/ícone, não uma frase descritiva.
+    Contexto estrito = classes/ids de pagamento nos ancestrais, pasta da imagem (/bandeiras/…)
+    ou um título de seção de pagamento logo acima ("FORMAS DE PAGAMENTO").
     """
-    for img in soup.find_all(["img", "source", "i", "span", "li"]):
-        cls = " ".join(img.get("class") or [])
-        if img.name in ("span", "li", "i") and not re.search(r"band|flag|pag|pay|card|selo|icon|logo", cls, re.I):
+    secs = _pay_sections(soup)
+    for el in soup.find_all(_IMG_TAGS + ("i", "span", "li", "div", "a", "figure", "svg")):
+        cls = el.get("class") or []
+        cls = " ".join(cls) if isinstance(cls, list) else str(cls)
+        is_img = el.name in _IMG_TAGS
+        if not is_img and not (_HINT_CLASS.search(cls) or S.ANY_MEDIA.search(cls.lower())):
             continue
-        parts = []
-        for k in ("src", "data-src", "data-lazy-src"):
-            v = img.get(k)
+        parts, dirs = [], []
+        attrs = ("src", "data-src", "data-lazy-src", "data-original", "href", "xlink:href") if is_img else ()
+        for k in attrs:
+            v = el.get(k)
             if v and not v.startswith("data:"):
-                parts.append(v.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
-        srcset = img.get("srcset")
+                path = v.split("?")[0].rstrip("/")
+                if "#" in path:  # sprite SVG: <use href="/icons.svg#rede">
+                    path, frag = path.rsplit("#", 1)
+                    parts.append(frag)
+                if path:
+                    parts.append(path.rsplit("/", 1)[-1])
+                    dirs.append(path.rsplit("/", 1)[0] if "/" in path else "")
+        srcset = el.get("srcset") if is_img else None
         if srcset:
-            parts.append(srcset.split(",")[0].split()[0].split("?")[0].rsplit("/", 1)[-1])
+            first = srcset.split(",")[0].split()
+            if first:
+                parts.append(first[0].split("?")[0].rsplit("/", 1)[-1])
+        for u in re.findall(r"url\(\s*['\"]?([^'\")]+)", el.get("style") or ""):
+            path = u.split("?")[0]
+            parts.append(path.rsplit("/", 1)[-1])
+            dirs.append(path.rsplit("/", 1)[0] if "/" in path else "")
         for k in ("alt", "title", "aria-label"):
-            v = img.get(k)
+            v = el.get(k)
             if v:
                 parts.append(_short(v))
         parts.append(cls)
         own = " ".join(p for p in parts if p).lower()
-        if not own.strip():
+        if not own.strip() or not S.ANY_MEDIA.search(own):
             continue
-        anc = []
-        node = img
+        anc, in_sec = [], id(el) in secs
+        node = el
         for _ in range(6):
             node = node.parent
             if node is None or not hasattr(node, "get"):
                 break
+            in_sec = in_sec or id(node) in secs
             for k in ("class", "id"):
                 v = node.get(k)
                 if v:
@@ -183,7 +227,8 @@ def _img_contexts(soup: BeautifulSoup):
             if node.name == "footer":
                 anc.append("footer")
         ctx = own + " " + " ".join(anc).lower()
-        yield own, bool(PAY_CONTEXT.search(ctx)), bool(PAY_CONTEXT_STRICT.search(ctx))
+        strict = bool(PAY_CONTEXT_STRICT.search(ctx)) or in_sec or any(S.PAY_PATH.search(d) for d in dirs)
+        yield own, strict or bool(PAY_CONTEXT.search(ctx)), strict
 
 
 def platform_from_dns(session: requests.Session, host: str) -> list[str]:
@@ -231,6 +276,15 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
                 res._gw.setdefault(gw, []).append(("forte", f"{m.group(0)} @ {page_url}"))
                 break
 
+    # Plugins WordPress carregados na página (wp-content/plugins/<nome>/…)
+    slugs = set(re.findall(r"wp-content/plugins/([a-z0-9_.-]+)/", low))
+    if slugs:
+        for gw, pat in S.WP_NAMESPACES.items():
+            hits = sorted(sl for sl in slugs if re.search(pat, sl)
+                          and not (gw == "Rede" and S.REDE_FALSE_POSITIVE.search(sl.replace("-", " "))))
+            if hits:
+                res._gw.setdefault(gw, []).append(("forte", f"plugin WordPress no site ({', '.join(hits[:3])}) @ {page_url}"))
+
     # Gateways — nível médio (selos/imagens em contexto de pagamento)
     for own, pay_ctx, strict_ctx in _img_contexts(soup):
         if not pay_ctx:
@@ -239,7 +293,8 @@ def analyze_html(html: str, page_url: str, res: Result) -> tuple[str, list[str]]
             for pat in sig["media"]:
                 if re.search(pat, own):
                     # "rede" é palavra comum (redes sociais): exige contexto explícito de pagamento
-                    if gw == "Rede" and (not strict_ctx or S.REDE_FALSE_POSITIVE.search(own)):
+                    if gw == "Rede" and (not strict_ctx or S.REDE_FALSE_POSITIVE.search(own)
+                                         or S.REDE_FP_ARQUIVO.search(own)):
                         continue
                     res._gw.setdefault(gw, []).append(("media", f"selo/imagem '{own[:90]}' @ {page_url}"))
                     break
@@ -331,29 +386,75 @@ def _payment_links(soup: BeautifulSoup, base_url: str) -> list[str]:
 
 
 def _check_wp_json(f: Fetcher, page_url: str, res: Result):
-    """Lê /wp-json/ (índice público da API do WordPress) e procura plugins de pagamento nos namespaces."""
+    """Lojas WordPress/WooCommerce: duas leituras de APIs públicas que o próprio site usa.
+
+    1) /wp-json/ — índice da API: os "namespaces" revelam plugins de pagamento INSTALADOS;
+    2) /wp-json/wc/store/v1/cart — carrinho (vazio): "payment_methods" lista as formas de pagamento
+       ATIVAS no checkout (ex.: rede_credit, woo-mercado-pago-pix). É a evidência mais precisa.
+    """
     p = urlparse(page_url)
-    url = f"{p.scheme}://{p.netloc}/wp-json/"
+    base = f"{p.scheme}://{p.netloc}"
+    url = base + "/wp-json/"
+    namespaces: list[str] = []
     try:
-        r = f.get(url)
-        if r.status_code != 200:
-            return
-        namespaces = r.json().get("namespaces") or []
-    except (PermissionError, requests.RequestException, ValueError, AttributeError):
-        return
+        r = f.get(url, max_bytes=400_000)  # o índice pode ter MBs; os namespaces vêm no começo
+        if r.status_code == 200:
+            m = re.search(r'"namespaces"\s*:\s*\[([^\]]*)\]', r.text or "")
+            if m:
+                namespaces = [ns.replace("\\/", "/") for ns in re.findall(r'"([^"]+)"', m.group(1))]
+    except (PermissionError, requests.RequestException):
+        pass
     for gw, pat in S.WP_NAMESPACES.items():
         hits = [ns for ns in namespaces if re.search(pat, ns, re.I)]
         if hits:
             res._gw.setdefault(gw, []).append(("forte", f"plugin WordPress ({', '.join(hits[:3])}) @ {url}"))
     if "WooCommerce" not in res.plataforma and any(ns.startswith("wc/") for ns in namespaces):
         _add(res, "plataforma", ["WooCommerce"], limit=10)
+    if namespaces and not any(ns.startswith("wc/store") for ns in namespaces):
+        return  # sem a API do carrinho
+    if not namespaces and "WooCommerce" not in res.plataforma:
+        return
+    for path in ("/wp-json/wc/store/v1/cart", "/wp-json/wc/store/cart"):
+        try:
+            r = f.get(base + path, max_bytes=300_000)
+            d = r.json() if r.status_code == 200 else None
+        except (PermissionError, requests.RequestException, ValueError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("payment_methods"), list):
+            res._wc = [str(m) for m in d["payment_methods"]][:40]
+            return
+
+
+ROTULO = {"forte": "confirmado", "media": "confirmado", "fraca": "provável"}
+
+
+def _aplica_checkout(res: Result):
+    """Usa as formas de pagamento ativas no checkout (WooCommerce) como palavra final.
+
+    Gateway ativo → evidência forte. Gateway que só aparece no site (plugin instalado, selo, script),
+    mas NÃO está entre as formas ativas → rebaixado para "provável" (pode estar desativado).
+    Lista vazia = inconclusivo (alguns gateways só aparecem com produto no carrinho): nada muda.
+    """
+    if not res._wc:
+        return
+    ativos = {gw: [m for m in res._wc if re.search(pat, m, re.I)] for gw, pat in S.WC_PAYMENT_IDS.items()}
+    ativos = {gw: ids for gw, ids in ativos.items() if ids}
+    for gw, ids in ativos.items():
+        res._gw.setdefault(gw, []).insert(0, ("forte", f"forma de pagamento ativa no checkout ({', '.join(ids[:4])})"))
+    for gw, ev in res._gw.items():
+        if gw in ativos or gw not in S.WC_PAYMENT_IDS:
+            continue
+        ev[:] = [("fraca", f"aparece no site (plugin/selo), mas não está entre as formas de pagamento ativas "
+                           f"do checkout: {', '.join(res._wc[:6]) or 'nenhuma'}")] + [("fraca", e) for _, e in ev]
 
 
 def classify(res: Result, alvo: str):
+    _aplica_checkout(res)
     levels = {}
     for gw, ev in res._gw.items():
         levels[gw] = "forte" if any(l == "forte" for l, _ in ev) else "media" if any(l == "media" for l, _ in ev) else "fraca"
-    res.gateways = "; ".join(f"{gw} ({lvl})" for gw, lvl in sorted(levels.items()))
+    order = {"forte": 0, "media": 0, "fraca": 1}
+    res.gateways = "; ".join(f"{gw} ({ROTULO[lvl]})" for gw, lvl in sorted(levels.items(), key=lambda x: (order[x[1]], x[0])))
     res.alvo = alvo
     if alvo in levels:
         res.usa_alvo = "sim" if levels[alvo] in ("forte", "media") else "provavel"
@@ -405,10 +506,14 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
     res.paginas_lidas = 1
     is_store = bool(res.plataforma) or bool(ECOMMERCE_HINTS.search(html)) or len(re.findall(r"R\$\s?\d", html)) >= 5
     res.loja_virtual = "sim" if is_store else "nao"
-    skip_deep = (so_lojas and not is_store) or (nicho is not None and not res.nicho)
-    if not skip_deep and ("WooCommerce" in res.plataforma or "wp-content" in html):
+    if so_lojas and not is_store:
+        classify(res, alvo)
+        return res
+    # WordPress/WooCommerce: 2 leituras rápidas e muito precisas — vale para toda loja, do nicho ou não
+    if "WooCommerce" in res.plataforma or "wp-content" in html:
         _check_wp_json(f, r.url, res)
-    if not skip_deep:
+    # páginas extras (pagamento, institucional, produto): só para lojas do nicho
+    if nicho is None or res.nicho:
         for extra in links:
             time.sleep(DELAY_SAME_SITE)
             try:
@@ -426,11 +531,16 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
 FIELDS = [k for k in Result.__dataclass_fields__ if not k.startswith("_")]
 
 
-def write_outputs(results: list[Result], prefix: str):
+def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] = ("csv", "xlsx", "json")):
     rows = [{k: getattr(r, k) for k in FIELDS} for r in results]
     order = {"sim": 0, "provavel": 1, "nao": 2}
     rows.sort(key=lambda x: (order.get(x["usa_alvo"], 3), not x["nicho"], x["status"] != "ok", x["site"]))
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
+    if "json" in formatos:
+        with open(prefix + ".json", "w", encoding="utf-8") as fh:
+            json.dump(rows, fh, ensure_ascii=False, indent=1)
+    if "csv" not in formatos:
+        return
     with open(prefix + ".csv", "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS)
         w.writeheader()
@@ -460,10 +570,8 @@ def write_outputs(results: list[Result], prefix: str):
         ws.freeze_panes = "B2"
         ws.auto_filter.ref = ws.dimensions
         wb.save(prefix + ".xlsx")
-    except ImportError:
+    except (ImportError, PermissionError):  # PermissionError: planilha aberta no Excel
         pass
-    with open(prefix + ".json", "w", encoding="utf-8") as fh:
-        json.dump(rows, fh, ensure_ascii=False, indent=1)
 
 
 def read_sites(entradas: list[str]) -> list[str]:
@@ -484,7 +592,8 @@ def read_sites(entradas: list[str]) -> list[str]:
     return uniq
 
 
-def main(argv=None):
+def main(argv=None, ao_salvar=None):
+    """ao_salvar: função chamada a cada salvamento parcial (o assistente usa para atualizar a planilha)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("entradas", nargs="+", help="URLs/domínios ou arquivos .txt com um site por linha")
     ap.add_argument("-o", "--saida", default="resultados/prospeccao", help="prefixo dos arquivos de saída")
@@ -499,7 +608,9 @@ def main(argv=None):
     ap.add_argument("--so-nicho", action="store_true", help="na saída, manter só sites do nicho")
     ap.add_argument("--timeout", type=int, default=TIMEOUT)
     ap.add_argument("--proxy", help="proxy próprio, ex.: http://usuario:senha@host:porta (também lê HTTPS_PROXY)")
+    ap.add_argument("--formatos", default="csv,xlsx,json", help="arquivos gerados (ex.: json)")
     a = ap.parse_args(argv)
+    formatos = tuple(x.strip() for x in a.formatos.split(",") if x.strip())
     if a.alvo not in S.GATEWAYS:
         ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)}")
     nicho = NichoMatcher.from_arg(a.nicho) if a.nicho else None
@@ -518,7 +629,8 @@ def main(argv=None):
             if a.tela_so_alvo:
                 if r.usa_alvo != "nao":
                     achou = "CONFIRMADA" if r.usa_alvo == "sim" else "provável"
-                    print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}" + " " * 20, file=sys.stderr, flush=True)
+                    onde = "" if nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
+                    print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}{onde}" + " " * 20, file=sys.stderr, flush=True)
                 n_sim = sum(x.usa_alvo == "sim" for x in results)
                 n_prov = sum(x.usa_alvo == "provavel" for x in results)
                 print(f"\r  Verificados {i}/{len(uniq)}  |  {a.alvo} confirmada: {n_sim}  provável: {n_prov}   ",
@@ -528,12 +640,14 @@ def main(argv=None):
                 nflag = "[nicho]" if r.nicho else ""
                 print(f"[{i}/{len(uniq)}] {r.status:<18} {flag:<10} {nflag:<7} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
             if i % 500 == 0:  # salva parcial em varreduras longas
-                write_outputs(results, a.saida)
+                write_outputs(results, a.saida, formatos)
+                if ao_salvar:
+                    ao_salvar()
     if a.so_alvo:
         results = [r for r in results if r.usa_alvo != "nao"]
     if a.so_nicho:
         results = [r for r in results if r.nicho]
-    write_outputs(results, a.saida)
+    write_outputs(results, a.saida, formatos)
     n = sum(r.usa_alvo == "sim" for r in results)
     if a.tela_so_alvo:
         print(f"\n\nConcluído: {n} lojas com {a.alvo} confirmada.", file=sys.stderr)

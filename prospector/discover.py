@@ -2,8 +2,12 @@
 
 Fontes:
   crux     — (RECOMENDADA) CrUX Top Lists: até 1 milhão de sites mais acessados por usuários do Chrome
-             em um país (padrão: Brasil), filtrados por palavras do nicho no domínio. Grátis, sem chave,
-             inclui lojas pequenas. Fonte: github.com/zakird/crux-top-lists
+             em um país (padrão: Brasil). Junta os 2 meses mais recentes e devolve, nesta ordem:
+               1º sites com o nicho no nome (ex.: gsuplementos.com.br);
+               2º lojas/distribuidoras em geral (loja, store, shop, distribuidora, atacado…) — o nicho
+                  delas é confirmado pelo conteúdo do site na varredura;
+               3º (só com --amplo) todos os demais sites.
+             Grátis, sem chave, inclui lojas pequenas. Fonte: github.com/zakird/crux-top-lists
   tranco   — lista pública Tranco (top 1M de domínios), filtrada por sufixo (.com.br) e,
              opcionalmente, por palavras do nicho no próprio domínio. Grátis, sem chave.
   busca    — busca na web por consultas do nicho ("loja de suplementos", "comprar whey online"…),
@@ -15,6 +19,8 @@ Fontes:
 
 Exemplos:
     python -m prospector.discover crux --nicho suplementos -o suplementos.txt
+    python -m prospector.discover crux --nicho suplementos --amplo --limite 50000 -o suplementos_amplo.txt
+    python -m prospector.discover crux -o todas_as_lojas.txt          (qualquer nicho)
     python -m prospector.discover crux --nicho "pet,racao,petshop" -o pet.txt
     python -m prospector.discover tranco --nicho suplementos -o suplementos.txt
     python -m prospector.discover busca --nicho suplementos --cidades -o suplementos_busca.txt
@@ -30,6 +36,7 @@ import re
 import sys
 import time
 import zipfile
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
@@ -41,6 +48,13 @@ CRUX_URL = "https://raw.githubusercontent.com/zakird/crux-top-lists/main/data/co
 SUFIXOS = re.compile(r"\.(com\.br|net\.br|ind\.br|com|store|shop|net|online|site)$")
 SUBDOMINIOS_OK = {"", "www", "loja", "shop", "store", "lojavirtual"}
 NAO_LOJA_NOME = re.compile(r"porn|sex|xxx|fandom|software|cursos?\b|faculdade|clinica|clínica|vagas", re.I)
+# Nomes de domínio com cara de loja/comércio (qualquer nicho): o nicho é confirmado depois, pelo conteúdo.
+LOJA_NOME = re.compile(
+    r"loja|store|shop|distribuidor|atacad|atacarejo|comerci|outlet|emporio|magazine|boutique|importad|imports|"
+    r"varejo|vendas|mercado|megastore|ecommerce|e-commerce",
+    re.I,
+)
+CACHE = Path(__file__).resolve().parent.parent / "dados"  # listas baixadas ficam aqui (não baixa de novo)
 
 # Domínios que aparecem em buscas mas não são lojas independentes (marketplaces, blogs, redes sociais…)
 NAO_LOJAS = re.compile(
@@ -49,7 +63,9 @@ NAO_LOJAS = re.compile(
     r"instagram|tiktok|linkedin|twitter|x|pinterest|reddit|wikipedia|reclameaqui|jusbrasil|globo|uol|terra|ig|"
     r"estadao|folha|abril|shopify|nuvemshop|tray|lojaintegrada|wix|wordpress|blogspot|medium|zoom|buscape|"
     r"jacotei|bondfaro|promobit|pelando|cuponomia|meliuz|tudocelular|tecmundo|canaltech|gov|jivochat|loggi|"
-    r"ecommercenapratica|sebrae|yampi|bling|hostgator|locaweb|lojasvirtuais-br|loja5|userede|cielo|getnet|stone|pagseguro|pagar)\.",
+    r"ecommercenapratica|sebrae|yampi|bling|hostgator|locaweb|lojasvirtuais-br|loja5|userede|cielo|getnet|stone|pagseguro|pagar|"
+    r"mercadopago|pagbank|picpay|infinitepay|asaas|iugu|vindi|appmax|paypal|ebanx|adyen|stripe|safrapay|sumup|"
+    r"lojavirtualtim)\.",
     re.I,
 )
 
@@ -90,36 +106,78 @@ def _base(host: str) -> str | None:
     return ".".join(labels[-n:])
 
 
-def crux(pais: str, mes: str | None, nicho: NichoMatcher | None, limite: int | None) -> list[str]:
+def _baixar_crux(pais: str, mes: str) -> bytes | None:
+    arq = CACHE / f"crux_{pais}_{mes}.csv.gz"
+    if arq.is_file() and arq.stat().st_size > 100_000:
+        return arq.read_bytes()
+    try:
+        r = requests.get(CRUX_URL.format(pais=pais, mes=mes), timeout=180)
+    except requests.RequestException as e:
+        print(f"  não consegui baixar a lista {mes}: {type(e).__name__}", file=sys.stderr)
+        return None
+    if r.status_code != 200:
+        return None
+    try:
+        CACHE.mkdir(exist_ok=True)
+        arq.write_bytes(r.content)
+    except OSError:
+        pass
+    return r.content
+
+
+def crux_camadas(pais: str = "br", mes: str | None = None, nicho: NichoMatcher | None = None,
+                 amplo: bool = False, meses: int = 2) -> tuple[list[str], list[str], list[str]]:
+    """Sites do CrUX em 3 camadas, cada uma ordenada dos mais acessados para os menos:
+
+    0) nicho no nome do domínio;
+    1) nome de loja/distribuidora (loja, store, shop, distribuidora, atacado…) — nicho conferido no conteúdo;
+    2) todos os demais (só com amplo=True).
+    """
     import datetime
     import gzip
 
-    meses = [mes] if mes else []
+    pais = pais.lower()
+    tentativas = [mes] if mes else []
     if not mes:
         d = datetime.date.today().replace(day=1)
-        for _ in range(6):  # a lista sai com ~1-2 meses de atraso
+        for _ in range(7):  # a lista sai com ~1-2 meses de atraso
             d = (d - datetime.timedelta(days=1)).replace(day=1)
-            meses.append(d.strftime("%Y%m"))
-    for m in meses:
-        r = requests.get(CRUX_URL.format(pais=pais.lower(), mes=m), timeout=180)
-        if r.status_code == 200:
-            print(f"CrUX {pais.upper()} {m}", file=sys.stderr)
-            break
-    else:
+            tentativas.append(d.strftime("%Y%m"))
+    listas = []
+    for m in tentativas:
+        conteudo = _baixar_crux(pais, m)
+        if conteudo:
+            print(f"  lista CrUX {pais.upper()} {m} ok", file=sys.stderr)
+            listas.append(conteudo)
+            if len(listas) >= (1 if mes else meses):
+                break
+    if not listas:
         raise SystemExit("Não encontrei a lista CrUX para os últimos meses; informe --mes AAAAMM.")
-    seen, out = set(), []
-    for line in gzip.decompress(r.content).decode().splitlines()[1:]:
-        origin = line.split(",")[0]
-        base = _base(urlparse(origin).netloc)
-        if not base or base in seen or NAO_LOJAS.search(base + ".") or NAO_LOJA_NOME.search(base):
-            continue
-        if nicho and not nicho.match_domain(base):
-            continue
-        seen.add(base)
-        out.append(base)
-        if limite and len(out) >= limite:
-            break
-    return out
+    rank: dict[str, int] = {}
+    for conteudo in listas:  # junta os meses: um site que saiu de uma lista pode estar na outra
+        for line in gzip.decompress(conteudo).decode().splitlines()[1:]:
+            origin, _, rk = line.rpartition(",")
+            base = _base(urlparse(origin).netloc)
+            if not base or NAO_LOJAS.search(base + ".") or NAO_LOJA_NOME.search(base):
+                continue
+            v = int(rk) if rk.isdigit() else 10**7
+            if v < rank.get(base, 10**8):
+                rank[base] = v
+    camadas: tuple[list, list, list] = ([], [], [])
+    for base, v in rank.items():
+        if nicho and nicho.match_domain(base):
+            camadas[0].append((v, base))
+        elif LOJA_NOME.search(base):
+            camadas[1].append((v, base))
+        elif amplo:
+            camadas[2].append((v, base))
+    return tuple([b for _, b in sorted(c)] for c in camadas)  # type: ignore[return-value]
+
+
+def crux(pais: str, mes: str | None, nicho: NichoMatcher | None, limite: int | None,
+         amplo: bool = False, meses: int = 2) -> list[str]:
+    out = [d for camada in crux_camadas(pais, mes, nicho, amplo, meses) for d in camada]
+    return out[:limite] if limite else out
 
 
 def _search_api(q: str, pagina: int) -> list[str]:
@@ -217,10 +275,12 @@ def urlscan(query: str, paginas: int = 5) -> list[str]:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="fonte", required=True)
-    c = sub.add_parser("crux", help="sites mais acessados no país (CrUX), filtrados por nicho")
-    c.add_argument("--nicho", help="nicho pré-definido ou palavras separadas por vírgula (filtra pelo domínio)")
+    c = sub.add_parser("crux", help="sites mais acessados no país (CrUX): nicho no nome + lojas em geral")
+    c.add_argument("--nicho", help="nicho pré-definido ou palavras separadas por vírgula (vêm primeiro na lista)")
+    c.add_argument("--amplo", action="store_true", help="inclui também sites sem palavra de loja no nome (muito mais)")
     c.add_argument("--pais", default="br")
-    c.add_argument("--mes", help="AAAAMM (padrão: mais recente disponível)")
+    c.add_argument("--mes", help="AAAAMM (padrão: os 2 meses mais recentes disponíveis)")
+    c.add_argument("--meses", type=int, default=2, help="quantos meses recentes juntar (padrão 2)")
     c.add_argument("--limite", type=int)
     t = sub.add_parser("tranco", help="lista Tranco filtrada por sufixo e nicho")
     t.add_argument("--sufixo", default=".com.br")
@@ -239,7 +299,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.fonte == "crux":
-        doms = crux(a.pais, a.mes, NichoMatcher.from_arg(a.nicho) if a.nicho else None, a.limite)
+        doms = crux(a.pais, a.mes, NichoMatcher.from_arg(a.nicho) if a.nicho else None, a.limite, a.amplo, a.meses)
     elif a.fonte == "tranco":
         doms = tranco(a.sufixo, a.limite, NichoMatcher.from_arg(a.nicho) if a.nicho else None)
     elif a.fonte == "busca":

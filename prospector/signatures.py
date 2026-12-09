@@ -1,9 +1,9 @@
 """Assinaturas para detectar adquirentes/gateways de pagamento e plataformas de e-commerce.
 
-Cada assinatura tem um nível de evidência:
-  - "forte": integração técnica (script, plugin, domínio de API) — quase certeza de uso.
-  - "media": selo/imagem/alt de bandeira no rodapé ou página de pagamento.
-  - "fraca": menção em texto perto de palavras como "pagamento" / "pague".
+Cada assinatura tem um nível de evidência (na planilha: "confirmado" = forte ou média, "provável" = fraca):
+  - "forte": integração técnica (forma de pagamento ativa no checkout, plugin, script, domínio de API).
+  - "media": selo/logo na área de formas de pagamento, ou frase explícita ("processado pela Rede").
+  - "fraca": só o nome citado perto de palavras como "pagamento" / "cartão".
 """
 import re
 
@@ -87,7 +87,16 @@ GATEWAYS = {
     "Moip/Wirecard": {"forte": [r"moip\.com\.br", r"wirecard"], "media": [r"(?<![a-z])(?:moip|wirecard)(?![a-z])"], "texto": [r"\b(?:Moip|Wirecard)\b"]},
     "Pagaleve (Pix parcelado)": {"forte": [r"pagaleve"], "media": [r"(?<![a-z])pagaleve(?![a-z])"], "texto": [r"\bPagaleve\b"]},
     "Koin": {"forte": [r"koin\.com\.br"], "media": [], "texto": []},
+    "InfinitePay": {"forte": [r"infinitepay"], "media": [r"(?<![a-z])infinite-?pay(?![a-z])"], "texto": [r"\bInfinitePay\b"]},
+    "Stripe": {"forte": [r"js\.stripe\.com", r"checkout\.stripe\.com"], "media": [], "texto": []},
+    "Efí (Gerencianet)": {"forte": [r"gerencianet\.com\.br", r"sejaefi\.com\.br", r"efipay"],
+                          "media": [r"(?<![a-z])(?:gerencianet|efi-?bank|efi-?pay)(?![a-z])"],
+                          "texto": [r"\b(?:Gerencianet|Efí Bank|Efí Pay)\b"]},
+    "PicPay": {"forte": [r"ecommerce\.picpay\.com", r"appws\.picpay\.com"], "media": [r"(?<![a-z])picpay(?![a-z])"], "texto": [r"\bPicPay\b"]},
 }
+
+# Todos os padrões de selo/logo juntos: filtro rápido antes de analisar o contexto de cada imagem.
+ANY_MEDIA = re.compile("|".join(f"(?:{p})" for sig in GATEWAYS.values() for p in sig["media"]))
 
 # Namespaces da API REST do WordPress (/wp-json/) registrados por plugins de pagamento.
 # Lojas WooCommerce expõem essa lista publicamente — é evidência forte de qual gateway está instalado.
@@ -109,6 +118,40 @@ WP_NAMESPACES = {
     "Adyen": r"adyen",
     "Safrapay": r"safrapay",
     "Pagaleve (Pix parcelado)": r"pagaleve",
+    "InfinitePay": r"infinitepay",
+    "Stripe": r"stripe",
+    "Efí (Gerencianet)": r"gerencianet|(?:^|[/_-])efi(?:pay|bank)?(?:[/_-]|$)",
+    "PicPay": r"picpay",
+}
+
+# IDs das formas de pagamento ATIVAS no checkout do WooCommerce, lidas na API pública do carrinho
+# (/wp-json/wc/store/v1/cart → "payment_methods"), a mesma que o site usa na página do carrinho.
+# Ex.: rede_credit, integration_rede_pix, loja5_woo_novo_erede, woo-mercado-pago-pix, woo-pagarme-payments-pix.
+WC_PAYMENT_IDS = {
+    "Rede": r"(?:^|[_-])e?rede(?:[_-]|$)|erede|maxipago|redecard",
+    "Cielo": r"cielo|braspag",
+    "Getnet": r"getnet",
+    "Stone": r"(?:^|[_-])stone(?:[_-]|$)",
+    "Pagar.me": r"pagarme|pagar[_-]me",
+    "PagSeguro/PagBank": r"pagseguro|pagbank",
+    "Mercado Pago": r"mercado[_-]?pago",
+    "PayPal": r"ppcp|paypal",
+    "Asaas": r"asaas",
+    "Iugu": r"iugu",
+    "Vindi/Yapay": r"vindi|yapay",
+    "Appmax": r"appmax",
+    "PagHiper": r"paghiper",
+    "EBANX": r"ebanx",
+    "Adyen": r"adyen",
+    "Safrapay": r"safrapay",
+    "Pagaleve (Pix parcelado)": r"pagaleve",
+    "Moip/Wirecard": r"moip|wirecard",
+    "Koin": r"(?:^|[_-])koin",
+    "Zoop": r"zoop",
+    "InfinitePay": r"infinitepay",
+    "Stripe": r"stripe",
+    "Efí (Gerencianet)": r"gerencianet|(?:^|[_-])efi(?:pay|bank)?(?:[_-]|$)",
+    "PicPay": r"picpay",
 }
 
 # Contextos que tornam um match de "rede" falso positivo.
@@ -120,6 +163,13 @@ REDE_FALSE_POSITIVE = re.compile(
     r"linkedin|instagram|facebook|twitter|youtube|tiktok|whatsapp|pinterest|telegram|share|compartilh|enviar|"
     r"rede[\s_-]?(?:globo|bahia|tv|record|vida|minas|amaz[oô]nica|sul|bandeirantes|clube|gazeta|massa|anhanguera)|"
     r"\brede[s]? d[aeo]s?\b|\bem rede\b|\bna rede\b|\bsua rede\b|\bnossa rede\b|rede credenciada|trabalho em rede",
+    re.I,
+)
+
+# Nomes de arquivo de produtos de informática/elétrica com "rede" (cabo-de-rede.jpg, placa_rede.png…).
+REDE_FP_ARQUIVO = re.compile(
+    r"(?:cabos?|placas?|switch(?:es|s)?|adaptador(?:es)?|conector(?:es)?|tomadas?|roteador(?:es)?|"
+    r"alicate|testador|crimpador|patch)[\s_-]+(?:de[\s_-]+)?rede",
     re.I,
 )
 
@@ -179,6 +229,15 @@ ANTIBOT = re.compile(
     r"_incapsula_resource|px-captcha|g-recaptcha[^>]+data-size=\"invisible\"[^>]*challenge",
     re.I,
 )
+
+# Títulos curtos de seção que anunciam os selos de pagamento ("FORMAS DE PAGAMENTO", "Pague com", "Bandeiras"…).
+# Uma imagem dentro do bloco desse título está em contexto de pagamento, mesmo que as classes do HTML sejam genéricas.
+PAY_HEADING = re.compile(
+    r"formas? de pag|meios? de pag|pague com|aceitamos|bandeiras|pagamento seguro|pagamentos?\b|payment|parcele",
+    re.I,
+)
+# Pastas de imagem que indicam selo de pagamento: /img/bandeiras/rede.png, /pagamentos/rede.svg…
+PAY_PATH = re.compile(r"pagamento|bandeira|payment|flags?\b|selos?\b|cart[oõ]es|formas?[-_]?de[-_]?pag", re.I)
 
 # Páginas internas que costumam listar formas de pagamento.
 PAYMENT_PAGE_HINTS = re.compile(
