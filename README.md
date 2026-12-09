@@ -1,94 +1,56 @@
-# Prospecção comercial — lojas por nicho e por gateway de pagamento
+# Prospecção de lojas por nicho e gateway de pagamento
 
-Ferramenta para **achar lojas virtuais de qualquer nicho** (suplementos, pet, moda, cosméticos…) e identificar
-**qual adquirente/gateway de pagamento** elas usam (Rede, Cielo, Getnet, Stone, Pagar.me, PagSeguro, Mercado Pago,
-Nuvem Pago, Vindi…), em **qual plataforma** rodam (Wbuy, Tray, VTEX, Nuvemshop, Shopify, WooCommerce…) e os
-**contatos públicos** (e-mail, telefone, WhatsApp, Instagram, CNPJ).
+Acha lojas virtuais de um nicho (suplementos, pet, moda…) e mostra **qual gateway/adquirente** cada uma usa
+(Rede, Cielo, Getnet, Stone, Pagar.me, Mercado Pago…), a **plataforma** e os **contatos** (e-mail, telefone,
+WhatsApp, Instagram, CNPJ). O resultado sai numa planilha Excel.
 
-Serve para vender serviços para lojistas: antifraude, outra adquirente, ERP, logística etc.
+## Como usar (Windows)
 
-## Instalação
+1. Instale o Python: https://www.python.org/downloads/ — na instalação **marque "Add python.exe to PATH"**.
+2. Baixe esta pasta e dê **dois cliques em `INICIAR.bat`**.
+3. Responda as perguntas:
+   - **nicho** (ou digite suas palavras, ex.: `racao,petshop`);
+   - **gateway** que você procura (ex.: Rede);
+   - **de onde vêm as lojas**: busca automática ou uma lista sua (`.txt`, um site por linha);
+   - **quantos sites** verificar (Enter = todos).
+4. No fim, a planilha abre sozinha. Ela fica em `resultados\<nicho>_<gateway>_<data>\`.
 
-```bash
-pip install -r requirements.txt
-```
+A primeira execução instala as dependências (precisa de internet). Cerca de 60 sites por minuto.
 
-## Uso rápido (exemplo: suplementos que usam a Rede)
+## A planilha
 
-1. **Descobrir lojas do nicho** — a fonte `crux` usa a lista pública dos ~1 milhão de sites mais acessados no Brasil
-   (Chrome UX Report) e filtra pelo nome do domínio. Grátis e sem chave:
+| Aba | O que tem |
+|---|---|
+| **Rede** (ou o gateway escolhido) | lojas que usam o gateway — verde = confirmado, amarelo = provável |
+| **Gateway identificado** | lojas com qualquer gateway detectado (bom para oferecer troca de adquirente) |
+| **Verificar manualmente** | sites que bloquearam o robô — abra no navegador e confira |
+| **Todos** | tudo o que foi verificado |
 
-```bash
-python -m prospector.discover crux --nicho suplementos -o suplementos.txt
-```
+A coluna `evidencia_alvo` mostra a prova (ex.: plugin da Rede instalado, "transações processadas pela Rede").
 
-2. **Varrer as lojas**:
+## Bom saber
 
-```bash
-python -m prospector.scraper suplementos.txt --nicho suplementos --alvo Rede -o resultados/suplementos
-```
+- Muitas lojas só mostram a adquirente dentro do checkout; nesses casos não dá para descobrir pelo site público.
+- O robô respeita `robots.txt` e **não contorna** bloqueios anti-bot. Rodar da sua conexão normal (não de
+  servidor em nuvem) reduz bastante os bloqueios.
+- `resultados/lojas_wbuy.txt`: 154 lojas na plataforma Wbuy (integração nativa com a Rede) para verificar da sua máquina.
+- Para a abordagem comercial, siga a LGPD (legítimo interesse e opção de descadastro).
 
-Saída: `resultados/suplementos.csv`, `.xlsx` (verde = usa o gateway-alvo, amarelo = provável) e `.json`.
-A coluna `gateways` mostra **todos** os gateways detectados, não só o alvo.
-
-### Outros nichos e gateways
-
-Nichos prontos (em `prospector/nichos.py`): `suplementos`, `cosmeticos`, `moda`, `calcados`, `pet`, `eletronicos`,
-`casa`, `autopecas`, `farmacia`, `bebidas`, `esportes`, `infantil`, `joias`, `materiais_construcao`,
-`atacado_distribuidora`. Ou use palavras livres:
-
-```bash
-python -m prospector.discover crux --nicho "racao,petshop,aquario" -o pet.txt
-```
+## Uso avançado (linha de comando)
 
 ```bash
-python -m prospector.scraper pet.txt --nicho "racao,petshop,aquario" --alvo Cielo --so-alvo -o resultados/pet_cielo
+python -m prospector.discover crux --nicho suplementos -o sites.txt
 ```
 
-`--alvo` aceita qualquer gateway de `prospector/signatures.py` (Rede, Cielo, Getnet, Stone, Pagar.me,
-PagSeguro/PagBank, Mercado Pago, Nuvem Pago, Vindi/Yapay, Appmax…).
+```bash
+python -m prospector.scraper sites.txt --nicho suplementos --alvo Rede --so-lojas -o resultados/varredura
+```
 
-### Outras fontes de descoberta
+```bash
+python -m prospector.compilar resultados/varredura.json -o resultados/planilha.xlsx --alvo Rede
+```
 
-| Fonte | Comando | Observação |
-|---|---|---|
-| CrUX (recomendada) | `discover crux --nicho X` | sites acessados no Brasil; pega lojas pequenas |
-| Tranco | `discover tranco --nicho X` | top 1M mundial; poucos sites .com.br |
-| Buscador | `discover busca --nicho X --cidades` | precisa `BRAVE_API_KEY`, `SERPAPI_KEY` ou `GOOGLE_API_KEY`+`GOOGLE_CSE_ID` |
-| urlscan.io | `discover urlscan "domain:assets.sistemawbuy.com.br"` | lojas de uma plataforma; use `URLSCAN_API_KEY` |
-| Sua lista | qualquer `.txt` com um domínio por linha | CRM, planilha, lista de feira etc. |
-
-### Opções do scraper
-
-`--alvo GATEWAY` · `--nicho NICHO` · `--so-lojas` (só aprofunda o que parece loja) · `--so-alvo` (exporta só quem usa
-o alvo) · `--so-nicho` · `-w 16` (processos paralelos) · `--timeout 12` · `--proxy http://usuario:senha@host:porta`
-(proxy próprio/contratado; a variável `HTTPS_PROXY` também funciona).
-
-> Evite proxies gratuitos/públicos: costumam registrar ou alterar o tráfego e muitos são máquinas abertas sem
-> autorização do dono. A ferramenta não faz rotação de IP para driblar bloqueios — sites com desafio anti-bot ficam
-> marcados como `bloqueado_antibot` para você checar manualmente.
-
-## Como a detecção funciona
-
-Por site: página inicial + até 3 páginas de pagamento/institucionais + 1 página de produto + `/wp-json/` (WordPress).
-
-| Nível | O que conta | Resultado |
-|---|---|---|
-| forte | domínio de API (`userede.com.br`), plugins (`woo-rede`, namespaces `redeIntegration`/`woorede` no `/wp-json/`), gateway **maxiPago** (da Rede), scripts do gateway | `usa_alvo = sim` |
-| média | selo/imagem do gateway (nome do arquivo, `alt` curto ou classe) em área de pagamento | `usa_alvo = sim` |
-| fraca | nome do gateway no texto perto de "pagamento", "cartão", "parcelamento" | `usa_alvo = provavel` |
-
-Falsos positivos comuns ("redes sociais", "cabo de rede", "Rede de lojas", "Rede Bahia", ícones de compartilhar…)
-são filtrados em `prospector/signatures.py`, onde também dá para acrescentar gateways e plataformas.
-
-**Limitação:** muitas lojas só mostram a adquirente dentro do checkout (com carrinho e login). Se o site não exibe
-selo, não carrega script e não expõe plugin, o scraper não tem como saber — a coluna `plataforma` ajuda a priorizar
-(ex.: Wbuy, Tray, iSET, Webstore e Fastcommerce têm integração nativa com a e.Rede).
-
-## Boas práticas embutidas
-
-- Respeita `robots.txt`, lê poucas páginas por site e espera entre requisições ao mesmo site.
-- **Não contorna** proteções anti-bot (Cloudflare Turnstile, captchas): o site fica marcado `bloqueado_antibot`.
-  Rodar de uma conexão comum (não de datacenter) costuma reduzir esses bloqueios.
-- Coleta só dados públicos de empresas. Para a abordagem comercial, siga a LGPD (legítimo interesse,
-  opção de descadastro) e as regras anti-spam.
+Opções do scraper: `--alvo`, `--nicho`, `--so-lojas`, `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`,
+`--proxy http://usuario:senha@host:porta` (proxy próprio/contratado). Outras fontes do `discover`: `tranco`,
+`busca` (precisa de chave de API de buscador) e `urlscan`. Nichos e gateways ficam em `prospector/nichos.py` e
+`prospector/signatures.py`.
