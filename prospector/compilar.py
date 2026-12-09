@@ -162,8 +162,10 @@ def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None 
          "Como o site foi lido: \"lido na 2ª tentativa\" (mais devagar), \"lido pelo navegador\" (aberto no Edge/"
          "Chrome), \"depois da sua verificação\" (você clicou no \"não sou robô\"), ou por que não foi lido."),
         ("Aba \"Verificar manualmente\"",
-         "Sites que bloqueiam robôs (ex.: lojas Wbuy mostram \"Verificando acesso…\"). Clique no site, role até o "
-         "rodapé e veja as formas de pagamento. Vêm primeiro as plataformas com integração nativa com a "
+         "Sites que recusaram o robô mesmo na 2ª tentativa (ex.: lojas Wbuy mostram \"Verificando acesso…\"). "
+         "Para lê-los: no assistente (INICIAR.bat), escolha \"Reabrir no navegador\" — o Edge/Chrome visita cada "
+         "site e você só clica quando pedirem \"não sou robô\". Ou clique no site, role até o rodapé e veja as "
+         "formas de pagamento. Vêm primeiro as plataformas com integração nativa com a "
          f"{alvo} ({', '.join(plats)})" + (f" e os sites do nicho {nicho}." if nicho else ".")),
         *([(f"Aba \"{alvo} - outros nichos\"",
             f"Lojas com {alvo} que não são do nicho {nicho}: prospects extras que a varredura encontrou.")]
