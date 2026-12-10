@@ -229,6 +229,11 @@ instalados (aparecem como "provável").
 | `resultados/exemplo_monitor_todos_gateways.xlsx` | exemplo da busca por produto: lojas que vendem monitor, uma aba para cada gateway (busca com `-` para tirar monitor de pressão, cardíaco, de áudio, de bebê…; a lista completa está na Legenda) |
 | `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
+Essas planilhas são de **antes dos três níveis**: nelas, "confirmado" ainda inclui o selo. Numa releitura de 204
+dessas lojas com a regra nova, dos 212 gateways "confirmados", 70% continuaram confirmados, 22% eram só selo e 8%
+eram só citação (lista na política de privacidade, ícones no CSS da plataforma, link para o site do gateway,
+Shopify Payments desligado) ou a loja mudou. Para ter os três níveis, releia as lojas.
+
 Nessas varreduras apareceram 26 gateways. Lojas por gateway (confirmado + provável): Mercado Pago 1.704,
 Nuvem Pago 1.498, Vindi/Yapay 1.021, PagSeguro/PagBank 421, Pagar.me 379, PayPal 294, Appmax 139, Pagaleve 139,
 Asaas 85, Cielo 84, Stone 60, PagHiper 58, PicPay 46, Rede 40, InfinitePay 37, Getnet 27 e outros 10 com menos lojas.
