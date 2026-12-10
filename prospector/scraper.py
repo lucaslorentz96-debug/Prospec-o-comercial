@@ -143,9 +143,9 @@ class Fetcher:
                 else:
                     self.robots[base] = None  # sem robots.txt = permitido
             except requests.RequestException as e:
-                # servidor fora do ar, que não aceita conexão ou com certificado inválido: a página também
-                # não abriria; a falha vale para o site (não espera o mesmo tempo de novo na página)
-                sem_conexao = isinstance(e, (requests.exceptions.SSLError, requests.exceptions.ConnectTimeout))
+                # servidor fora do ar, que não aceita conexão, não responde a tempo ou tem certificado inválido:
+                # a página também não abriria; a falha vale para o site (não espera o mesmo tempo de novo)
+                sem_conexao = isinstance(e, (requests.exceptions.SSLError, requests.exceptions.Timeout))
                 self.robots[base] = e if sem_conexao or status_do_erro(e) == "fora_do_ar" else None
         rp = self.robots[base]
         if isinstance(rp, Exception):
@@ -197,6 +197,9 @@ def _texto(r: requests.Response) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+# o DNS não respondeu (internet caiu, roteador sobrecarregado): não quer dizer que o endereço não existe
+_DNS_MOMENTANEO = re.compile(r"Temporary failure in name resolution|Errno 11002|EAI_AGAIN|ERR_NAME_RESOLUTION_FAILED",
+                             re.I)
 _DNS = re.compile(r"NameResolution|getaddrinfo failed|Name or service not known|No address associated|nodename nor "
                   r"servname|name resolution|Failed to resolve|Errno 1100[14]|ERR_NAME_NOT_RESOLVED", re.I)
 _SEM_SERVIDOR = re.compile(r"Connection refused|Errno 111\b|WinError 10061|Tunnel connection failed|No route to host|"
@@ -225,7 +228,7 @@ def status_do_erro(e: Exception) -> str:
         return "erro: SSLError"
     if isinstance(e, requests.ConnectionError) and not isinstance(e, requests.exceptions.ConnectTimeout):
         msg = repr(e)
-        if _DNS.search(msg) or _SEM_SERVIDOR.search(msg):
+        if not _DNS_MOMENTANEO.search(msg) and (_DNS.search(msg) or _SEM_SERVIDOR.search(msg)):
             return "fora_do_ar"
     return f"erro: {type(e).__name__}"
 
@@ -847,6 +850,18 @@ REPETIR = ("bloqueado_antibot", "http_403", "http_429", "http_5", "erro: ReadTim
 RECUSOU = ("bloqueado_antibot", "http_403")  # recusou o robô: com --navegador vai direto para o navegador
 # O que o navegador consegue ler quando o robô não conseguiu: verificação "não sou robô", recusa e site lento
 PARA_O_NAVEGADOR = ("bloqueado_antibot", "http_403", "http_429", "http_503", "erro: ReadTimeout")
+
+
+def vale_repetir(r: Result, navegador: bool = False) -> bool:
+    """Falhas que podem ter sido momentâneas. Fica de fora o site que a Cloudflare respondeu que está fora do ar
+    (já é a resposta definitiva) e, com o navegador ligado, quem recusou o robô (vai direto para o navegador)."""
+    if r.status == "fora_do_ar" and r.observacao.startswith("Cloudflare "):
+        return False
+    if navegador and r.status.startswith(RECUSOU):
+        return False
+    return r.status.startswith(REPETIR)
+
+
 MOTIVOS = (  # resumo das falhas na tela: (rótulo, começo do status)
     ("recusaram o robô (verificação \"não sou robô\" ou erro 401/403/429)",
      ("bloqueado_antibot", "http_401", "http_403", "http_429")),
@@ -1027,8 +1042,7 @@ def main(argv=None, ao_salvar=None):
 
     # 2ª tentativa: mais devagar (bloqueio por excesso de velocidade, site lento, limite momentâneo).
     # Com o navegador ligado, quem recusou o robô vai direto para ele: insistir com o robô quase nunca adianta.
-    repetir = tuple(x for x in REPETIR if not (a.navegador and x in RECUSOU))
-    falhas = [r.site for r in results if r.status.startswith(repetir)]
+    falhas = [r.site for r in results if vale_repetir(r, a.navegador)]
     if (falhas and not a.sem_repetir) or (a.navegador and any(r.status.startswith(PARA_O_NAVEGADOR)
                                                                 for r in results)):
         for linha in [""] + resumo_falhas(results):  # o motivo de cada falha, antes de tentar de novo

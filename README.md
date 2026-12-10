@@ -79,7 +79,7 @@ No fim de cada etapa, a tela mostra quantos sites não foram lidos e por quê:
 | Motivo na tela | O que o programa faz |
 |---|---|
 | **recusaram o robô** (verificação "não sou robô", erro 403/429) | abre no navegador, se você ligou essa opção (veja abaixo) |
-| **fora do ar** (o endereço não existe, o servidor não responde, ex.: Cloudflare 523 ou 409, ou não há página inicial) | nada a fazer: nas próximas varreduras, esses sites ficam no fim da fila |
+| **fora do ar** (o endereço não existe, o servidor não responde, ex.: Cloudflare 523 ou 409, ou não há página inicial) | nada a fazer: nas próximas varreduras, esses sites ficam no fim da fila. Uma falha momentânea do DNS (internet caiu, roteador sobrecarregado) não conta como fora do ar |
 | **não responderam a tempo** / **erro no servidor** | 2ª tentativa, mais devagar; se continuar lento, o navegador tenta |
 | **certificado de segurança com problema** | usa os certificados do Windows, os mesmos do Edge/Chrome; se ainda falhar, tenta o endereço sem `https` |
 | **não permitem robôs** (robots.txt) | respeita; nas próximas varreduras, ficam no fim da fila |
@@ -88,11 +88,12 @@ As etapas, nesta ordem:
 
 1. **Leitura normal.** Muitas lojas Nuvemshop carregam a verificação "não sou robô" só no formulário de
    newsletter, e a página da loja vem inteira. Antes elas iam por engano para "Verificar manualmente". Agora são
-   lidas normalmente. Um servidor que não aceita a conexão em 10 segundos entra em "não responderam a tempo",
-   e o programa não espera por ele duas vezes.
-2. **2ª tentativa, mais devagar.** Sites lentos, com erro no servidor ou com limite de velocidade são lidos de
-   novo no fim. Com o navegador ligado, quem recusou o robô vai direto para o navegador: insistir com o robô
-   quase nunca adianta.
+   lidas normalmente. Um servidor que não aceita a conexão em 10 segundos, ou que não responde nem o
+   `robots.txt`, entra em "não responderam a tempo", e o programa não espera por ele duas vezes.
+2. **2ª tentativa, mais devagar.** Sites lentos, com erro no servidor, com limite de velocidade ou que falharam
+   no DNS são lidos de novo no fim. Não são repetidos os que a Cloudflare já respondeu que estão fora do ar.
+   Com o navegador ligado, quem recusou o robô vai direto para o navegador. Insistir com o robô quase nunca
+   adianta: num teste com 400 sites da lista do iPhone, a 2ª tentativa com o robô não recuperou nenhum.
 3. **Navegador (opcional).** Os que recusaram o robô ou continuaram lentos abrem no **Edge ou Chrome do seu
    computador**:
    - uma janela abre e visita os sites sozinha, **4 ao mesmo tempo**, cada um numa aba (página inicial, 1 de

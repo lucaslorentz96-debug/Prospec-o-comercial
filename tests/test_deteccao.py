@@ -491,6 +491,13 @@ def test_motivo_de_cada_falha():
     assert status_do_erro(requests.ConnectionError("[WinError 10061] Nenhuma conexão pôde ser feita")) == "fora_do_ar"
     assert status_do_erro(requests.ConnectionError("Page.goto: net::ERR_NAME_NOT_RESOLVED at https://x/")) == "fora_do_ar"
     assert status_do_erro(requests.ConnectionError("Connection aborted. Connection reset by peer")) == "erro: ConnectionError"
+    # o DNS não respondeu (internet caiu, roteador sobrecarregado): não é endereço inexistente
+    for msg in ("Failed to resolve 'x.com.br' ([Errno -3] Temporary failure in name resolution)",
+                "NameResolutionError(\"Failed to resolve 'x.com.br' ([Errno 11002] getaddrinfo failed)\")",
+                "Page.goto: net::ERR_NAME_RESOLUTION_FAILED at https://x.com.br/"):
+        assert status_do_erro(requests.ConnectionError(msg)) == "erro: ConnectionError", msg
+    assert status_do_erro(requests.ConnectionError(
+        "Failed to resolve 'x.com.br' ([Errno 11001] getaddrinfo failed)")) == "fora_do_ar"
     assert status_do_erro(requests.exceptions.SSLError("certificate verify failed")) == "erro: SSLError"
     assert status_do_erro(requests.ConnectTimeout("connect timeout")) == "erro: ConnectTimeout"
     assert status_do_erro(requests.ReadTimeout("read timeout")) == "erro: ReadTimeout"
@@ -546,6 +553,33 @@ def test_servidor_que_nao_aceita_conexao_nao_espera_duas_vezes():
     with pytest.raises(requests.ConnectTimeout):
         f.get_pagina("https://lenta.com.br/pagamento")
     assert pedidos == ["https://lenta.com.br/robots.txt"]  # só a 1ª espera; a página nem é pedida
+
+    # aceita a conexão, mas não responde nem o robots.txt: também não espera de novo pela página
+    def lento(url, max_bytes=0):
+        pedidos.append(url)
+        raise requests.ReadTimeout("read timeout")
+
+    pedidos.clear()
+    f = SC.Fetcher(1)
+    f._raw_get = lento
+    with pytest.raises(requests.ReadTimeout):
+        f.get_pagina("https://lenta.com.br/")
+    assert pedidos == ["https://lenta.com.br/robots.txt"]
+
+
+def test_segunda_tentativa_so_no_que_pode_ter_sido_momentaneo():
+    from prospector.scraper import vale_repetir
+
+    def res(status, obs=""):
+        return Result(site="https://x.com.br/", status=status, observacao=obs)
+
+    assert vale_repetir(res("fora_do_ar"))  # DNS/conexão recusada: falha na hora, repetir custa pouco
+    assert not vale_repetir(res("fora_do_ar", "Cloudflare 523: servidor da loja inacessível"))
+    assert not vale_repetir(res("fora_do_ar", "Cloudflare 409: o endereço não está ligado a nenhum site"))
+    assert vale_repetir(res("erro: ReadTimeout")) and vale_repetir(res("http_503"))
+    assert vale_repetir(res("bloqueado_antibot")) and not vale_repetir(res("bloqueado_antibot"), navegador=True)
+    assert not vale_repetir(res("http_404")) and not vale_repetir(res("bloqueado_robots"))
+    assert not vale_repetir(res("ok"))
 
 
 def test_resumo_das_falhas_na_tela():
