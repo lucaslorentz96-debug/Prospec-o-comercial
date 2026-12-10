@@ -250,15 +250,24 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str):
     if limite.isdigit() and int(limite) > 0:
         sites = sites[: int(limite)]
     print("\nUma janela do navegador vai abrir as lojas. Quando uma pedir login, eu aviso aqui e espero você")
-    print("entrar na janela. Enter aqui = pular aquela loja. Não feche a janela do navegador.\n")
+    print("entrar na janela. Enter aqui = pula aquela loja. Pode FECHAR a janela quando quiser: o que já foi")
+    print("confirmado fica salvo, e da próxima vez as lojas que você já logou não pedem login de novo.\n")
     saida = bruto_json.with_name("login_confirmado")
 
+    # salva a cada loja (não só no fim): se você fechar a janela ou o PC desligar, o que já confirmou não se perde
+    parciais: list = []
+
     def mostra(i, n, r):
+        parciais.append(r)
+        try:
+            scraper.write_outputs(parciais, str(saida), ("json",))
+        except Exception:
+            pass
         marca = {"sim": "CONFIRMADO", "selo": "ainda só selo"}.get(r.usa_alvo, r.usa_alvo)
         print(f"  [{i}/{n}] {marca:<14} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
 
     res = NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=120,
-                   ao_resultado=mostra, logar=True)
+                   ao_resultado=mostra, logar=True) or parciais
     if not res:
         return
     scraper.write_outputs(res, str(saida), ("json",))
