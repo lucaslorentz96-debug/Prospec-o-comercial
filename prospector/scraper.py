@@ -22,6 +22,7 @@ import argparse
 import csv
 import json
 import re
+import shutil
 import sys
 import time
 import urllib.robotparser
@@ -1040,6 +1041,16 @@ def _melhor(novo: Result, velho: Result) -> Result:
     return novo if novo.status == "ok" or velho.status != "ok" else velho
 
 
+def _largura_tela() -> int:
+    """Largura da janela (colunas). Serve para não deixar a linha de progresso
+    passar do fim da janela e quebrar em duas, o que apagaria os sites da tela."""
+    try:
+        c = shutil.get_terminal_size().columns
+    except Exception:
+        c = 0
+    return c if c and c >= 40 else 100
+
+
 class Tela:
     """Progresso na tela no modo --tela-so-alvo (só as lojas que interessam)."""
 
@@ -1062,21 +1073,22 @@ class Tela:
         if self.produto is not None:
             prod = f"  — vende {self.produto.nome}" if r.vende_produto == "sim" else f"  — talvez venda {self.produto.nome}"
         if self.todos:
-            print(f"\r  >> {r.site}{prod}  | {r.gateways or 'gateway não identificado'}" + " " * 10,
-                  file=sys.stderr, flush=True)
-            return
-        achou = {"sim": "CONFIRMADA", "selo": "só selo", "provavel": "provável"}.get(r.usa_alvo, "")
-        onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
-        print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}" + " " * 20,
-              file=sys.stderr, flush=True)
+            texto = f"  >> {r.site}{prod}  | {r.gateways or 'gateway não identificado'}"
+        else:
+            achou = {"sim": "CONFIRMADA", "selo": "só selo", "provavel": "provável"}.get(r.usa_alvo, "")
+            onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
+            texto = f"  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}"
+        # a linha do site fica fixa (com \n); completo com espaços até a largura
+        # da janela para apagar o que a linha de progresso tinha deixado ali.
+        print("\r" + texto.ljust(_largura_tela() - 1), file=sys.stderr, flush=True)
 
     def contador(self, rotulo: str, i: int, n: int, results: list[Result], extra: str = ""):
         a = self.a
         partes = [extra] if extra else []
         if not self.todos:
-            partes.append(f"{a.alvo} confirmada: {sum(x.usa_alvo == 'sim' for x in results)}  "
-                          f"só selo: {sum(x.usa_alvo == 'selo' for x in results)}  "
-                          f"provável: {sum(x.usa_alvo == 'provavel' for x in results)}")
+            partes.append(f"{a.alvo} conf.: {sum(x.usa_alvo == 'sim' for x in results)}  "
+                          f"selo: {sum(x.usa_alvo == 'selo' for x in results)}  "
+                          f"prov.: {sum(x.usa_alvo == 'provavel' for x in results)}")
         elif self.produto is None:
             partes.append("lojas com gateway identificado" + (" no nicho" if self.nicho is not None else "")
                           + f": {sum(self.interessa(x) for x in results)}")
@@ -1084,7 +1096,12 @@ class Tela:
             partes.append(f"com {self.produto.nome}"
                           + ("" if self.todos else f" e {a.alvo}")
                           + f": {sum(self.interessa(x) for x in results)}")
-        print(f"\r  {rotulo} {i}/{n}  |  " + "  |  ".join(partes) + "   ", end="", file=sys.stderr, flush=True)
+        linha = f"  {rotulo} {i}/{n}  |  " + "  |  ".join(partes)
+        # a linha de progresso se reescreve no mesmo lugar (\r, sem \n): se passar
+        # da largura da janela ela quebra em duas e começa a rolar, escondendo os
+        # sites. Então corto no tamanho da janela para ela caber sempre em 1 linha.
+        larg = _largura_tela() - 1
+        print("\r" + linha[:larg].ljust(larg), end="", file=sys.stderr, flush=True)
 
 
 def main(argv=None, ao_salvar=None):

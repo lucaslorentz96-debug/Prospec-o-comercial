@@ -12,7 +12,7 @@ from prospector import produto as P  # noqa: E402
 from prospector import signatures as S  # noqa: E402
 from prospector.nichos import NichoMatcher  # noqa: E402
 from prospector.produto import Produto  # noqa: E402
-from prospector.scraper import Result, analyze_html, classify  # noqa: E402
+from prospector.scraper import Result, Tela, analyze_html, classify  # noqa: E402
 
 
 def _rede(html: str) -> str:
@@ -835,3 +835,59 @@ def test_sites_para_login_pega_so_as_de_selo(tmp_path):
     arq = tmp_path / "v.json"
     arq.write_text(__import__("json").dumps(linhas), encoding="utf-8")
     assert NV.sites_para_login(str(arq)) == ["https://soselo.com.br/"]
+
+
+# ---------- progresso na tela não pode passar da largura da janela ----------
+# (senão a linha quebra em duas, rola sem parar e esconde os sites — regressão do print)
+
+def _captura(func, *args, **kwargs):
+    import io
+    buf = io.StringIO()
+    old = sys.stderr
+    sys.stderr = buf
+    try:
+        func(*args, **kwargs)
+    finally:
+        sys.stderr = old
+    return buf.getvalue()
+
+
+def _res(usa, vende):
+    r = Result(site="loja-exemplo.com.br")
+    r.usa_alvo, r.vende_produto, r.gateways = usa, vende, "Cielo (confirmado)"
+    return r
+
+
+def _monta_tela(monkeypatch, cols):
+    import os
+    import shutil
+    from types import SimpleNamespace
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: os.terminal_size((cols, 24)))
+    return Tela(SimpleNamespace(alvo="Cielo"), None, Produto("filamento PLA 1,75mm 1kg transparente"))
+
+
+def _linhas_do_console(saida):
+    # o que fica em cada linha do console é cada trecho entre \r/\n
+    return saida.replace("\r", "\n").split("\n")
+
+
+def test_contador_nunca_passa_da_janela(monkeypatch):
+    # janela bem estreita + nome de produto comprido (o pior caso da regressão):
+    # a linha de progresso NÃO pode passar da largura, senão quebra e esconde os sites
+    tela = _monta_tela(monkeypatch, 50)
+    res = [_res("sim", "sim")] * 40 + [_res("selo", "provavel")] * 20
+    out = _captura(tela.contador, "Verificados", 1234, 10000, res)
+    for trecho in _linhas_do_console(out):
+        assert len(trecho) < 50, f"progresso passou da janela: {len(trecho)} cols -> {trecho!r}"
+    # os sites (linha com \n) continuam aparecendo, mesmo compridos
+    out2 = _captura(tela.linha, _res("sim", "sim"))
+    assert ">>" in out2 and "CIELO CONFIRMADA" in out2
+
+
+def test_contador_mostra_os_totais_em_janela_normal(monkeypatch):
+    tela = _monta_tela(monkeypatch, 120)
+    res = [_res("sim", "sim")] * 40 + [_res("selo", "sim")] * 20 + [_res("provavel", "sim")] * 10
+    out = _captura(tela.contador, "Verificados", 1234, 10000, res)
+    assert "conf.: 40" in out and "selo: 20" in out and "prov.: 10" in out
+    for trecho in _linhas_do_console(out):
+        assert len(trecho) < 120
