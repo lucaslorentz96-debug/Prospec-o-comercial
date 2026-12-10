@@ -205,6 +205,69 @@ def reabrir_bloqueados():
     abrir(planilha)
 
 
+def _selos(gw: str) -> str:
+    """Nomes dos gateways que a loja mostra só como selo ('Cielo (selo); Pix - Vindi' → 'Cielo')."""
+    return ", ".join(p[: -len(" (selo)")] for p in gw.split("; ") if p.endswith("(selo)"))
+
+
+def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str):
+    """Oferece abrir no navegador as lojas que só mostram selo, para VOCÊ logar e confirmar o gateway.
+
+    Você entra com os seus dados na janela da própria loja (o programa nunca guarda a senha); como o perfil do
+    navegador guarda o cookie, é um login por loja. Depois relê a loja logada e refaz a planilha."""
+    from prospector import navegador as NV
+
+    try:
+        sites = NV.sites_para_login(str(bruto_json))
+    except Exception:
+        return
+    if not sites:
+        return
+    print("\n" + "-" * 64)
+    frase = "loja mostra" if len(sites) == 1 else "lojas mostram"
+    print(f"  {len(sites)} {frase} o selo de um gateway, mas só dá para CONFIRMAR logando (o pagamento")
+    print("  aparece dentro da conta/checkout). Exemplos:")
+    try:
+        import json as _json
+        linhas = {r["site"]: r for r in _json.loads(bruto_json.read_text(encoding="utf-8"))}
+    except Exception:
+        linhas = {}
+    for s in sites[:20]:
+        selos = _selos(str(linhas.get(s, {}).get("gateways") or ""))
+        print(f"    {s}{'  — selo ' + selos if selos else ''}")
+    if len(sites) > 20:
+        print(f"    … e mais {len(sites) - 20}.")
+    print("\n  Se quiser, uma janela abre essas lojas e PARA quando pedir login: você entra com os seus dados")
+    print("  (e-mail e senha, na página da loja), e o programa lê o pagamento já logado. Vai no seu ritmo;")
+    print("  o login fica guardado para a próxima vez. O programa nunca recebe nem guarda a sua senha.")
+    quantas = "a loja" if len(sites) == 1 else f"as {len(sites)} lojas"
+    if not sim_nao(f"Abrir {quantas} no navegador para você logar e confirmar o gateway?", False):
+        return
+    if not NV.instalar():
+        print("Não consegui instalar o componente do navegador (Playwright). Pulei esta parte.")
+        return
+    limite = perguntar(f"Quantas das {len(sites)} lojas abrir? (uma de cada vez você loga)", str(len(sites)))
+    if limite.isdigit() and int(limite) > 0:
+        sites = sites[: int(limite)]
+    print("\nUma janela do navegador vai abrir as lojas. Quando uma pedir login, eu aviso aqui e espero você")
+    print("entrar na janela. Enter aqui = pular aquela loja. Não feche a janela do navegador.\n")
+    saida = bruto_json.with_name("login_confirmado")
+
+    def mostra(i, n, r):
+        marca = {"sim": "CONFIRMADO", "selo": "ainda só selo"}.get(r.usa_alvo, r.usa_alvo)
+        print(f"  [{i}/{n}] {marca:<14} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
+
+    res = NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=120,
+                   ao_resultado=mostra, logar=True)
+    if not res:
+        return
+    scraper.write_outputs(res, str(saida), ("json",))
+    confirmados = sum(1 for r in res if "(confirmado)" in r.gateways)
+    print(f"\n  {confirmados} de {len(res)} lojas confirmadas depois do login.")
+    # a releitura logada vale mais: entra por último na recompilação (o compilar deixa o arquivo mais à direita vencer)
+    return str(saida) + ".json"
+
+
 def main():
     print("=" * 64)
     print("  PROSPECÇÃO DE LOJAS POR PRODUTO, NICHO E GATEWAY DE PAGAMENTO")
@@ -338,6 +401,15 @@ def main():
     # 6) Planilha final
     print()
     planilha = compilar.main(args_planilha)
+
+    # 7) Confirmar logado as lojas que só mostram selo (você entra com os seus dados na janela)
+    quando = "todos" if todos else "alvo"
+    extra = passe_de_login(Path(str(bruto) + ".json"), alvo, NichoMatcher.from_arg(nicho) if nicho else None,
+                           produto, quando)
+    if extra:
+        # a varredura inteira + a releitura logada por último (o compilar deixa o arquivo mais à direita vencer)
+        planilha = compilar.main([args_planilha[0], extra] + args_planilha[1:])
+
     print("\n" + "=" * 64)
     print(f"  PRONTO! Planilha: {planilha}")
     if todos:

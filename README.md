@@ -160,11 +160,21 @@ São três níveis de certeza (na coluna `gateways`, na coluna `uso` das abas de
   - o nome do gateway no texto perto de palavras de pagamento;
   - plugin instalado, mas que não aparece entre as formas de pagamento ativas (pode estar desativado).
 
-**Por que o robô não entra no checkout?** Ele não cria conta nem preenche dados de ninguém. A tela de pagamento
-da maioria das plataformas só aparece depois de e-mail, CPF e endereço, e o carrinho e o checkout costumam ser
-proibidos para robôs no `robots.txt` (na Tray, por exemplo). O robô lê a lista de formas de pagamento que a
-plataforma já mostra a qualquer visitante, que é a mesma configuração do checkout. Onde ela não aparece, fica o
-selo.
+**Por que o robô não entra no checkout sozinho?** Ele não cria conta nem preenche dados de ninguém. A tela de
+pagamento da maioria das plataformas só aparece depois de e-mail, CPF e endereço, e o carrinho e o checkout
+costumam ser proibidos para robôs no `robots.txt` (na Tray, por exemplo). O robô lê a lista de formas de pagamento
+que a plataforma já mostra a qualquer visitante, que é a mesma configuração do checkout. Onde ela não aparece,
+fica o selo.
+
+**Confirmar as lojas de selo logando (você no comando).** No fim da varredura, o assistente lista as lojas que
+só mostram selo e pergunta se você quer abri-las no navegador para confirmar. Se aceitar, a janela abre cada loja
+e **para quando a loja pede login**: você entra com os **seus** dados (e-mail e senha, na página da própria loja),
+e o programa lê o pagamento já logado e atualiza o gateway (selo → confirmado). Vai no seu ritmo, uma loja por
+vez, e o login fica guardado no perfil do navegador (`dados/navegador`) para a próxima. **O programa nunca recebe
+nem guarda a sua senha** — você digita direto na loja. Também dá para rodar sozinho:
+`python -m prospector.navegador varredura.json --logar`. Observação: isso ajuda nas lojas que mostram o gateway
+numa página logada; onde o `robots.txt` proíbe o robô no carrinho/checkout, o programa não entra lá (só você, na
+janela).
 
 Leituras feitas antes desta versão chamavam o selo de "confirmado". Ao juntar arquivos antigos, o gateway-alvo é
 corrigido pela evidência guardada. O "(confirmado)" de outros gateways nesses arquivos pode ser só selo: releia as

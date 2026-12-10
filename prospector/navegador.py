@@ -132,15 +132,18 @@ class Navegador:
     ao mesmo tempo. O Playwright roda num fio (thread) só dele; as abas são usadas pelos fios da varredura."""
 
     def __init__(self, visivel: bool = True, espera_humano: int = 90, canal: str | None = None,
-                 executavel: str | None = None, aviso=None):
+                 executavel: str | None = None, aviso=None, logar: bool = False):
         try:
             from playwright.async_api import Error, TimeoutError, async_playwright
         except ImportError as e:
             raise SemNavegador("componente Playwright não instalado (pip install playwright)") from e
         self._Erro, self._Tempo = Error, TimeoutError
         self.visivel, self.espera_humano = visivel, espera_humano
+        self.logar = logar  # pausar na parede de login para VOCÊ entrar (confirmar gateway logado)
         self.aviso = aviso or (lambda m: print(m, file=sys.stderr, flush=True))
         self.recusados: set[str] = set()  # sites cuja verificação não foi resolvida (não pergunta de novo)
+        self.logados: set[str] = set()  # sites em que você já entrou (o perfil guarda o cookie)
+        self.recusou_login: set[str] = set()  # sites cujo login você pulou (não pergunta de novo)
         self.humano: set[str] = set()  # sites liberados com a sua ajuda
         self.sem_resposta = 0  # pedidos seguidos sem resposta: depois de 2, para de pedir (você saiu de perto)
         self.fechado = False  # a janela foi fechada (por você ou no fim)
@@ -352,6 +355,43 @@ class Aba:
                 nav.aviso("     Sem resposta duas vezes: os próximos sites que pedirem verificação serão pulados.")
             return False
 
+    async def _espera_login(self, host: str) -> bool:
+        """Parede de login: pede para VOCÊ entrar na janela (seu e-mail e senha, na página da própria loja).
+        True = a página saiu do login. O cookie fica salvo no perfil, então é uma vez por loja."""
+        nav = self.nav
+        if host in nav.logados:
+            return True
+        if host in nav.recusou_login or not nav.visivel or nav.espera_humano <= 0 or nav.sem_resposta >= 2:
+            return False
+        async with nav._vez_humano:  # um pedido por vez; as outras abas seguem trabalhando
+            if not S.tela_de_login(await self._html(), self.page.url):  # saiu do login enquanto esperava a vez
+                nav.logados.add(host)
+                return True
+            try:
+                await self.page.bring_to_front()
+            except Exception:
+                pass
+            nav.aviso(f"\a\n  >> {host} pede login para ver o pagamento. Entre na janela do navegador com os SEUS "
+                      f"dados (e-mail e senha, na página da loja); eu sigo sozinho depois. Espero até "
+                      f"{nav.espera_humano} s; Enter aqui = pular esta loja.")
+            fim = time.monotonic() + nav.espera_humano
+            pulou = False
+            while time.monotonic() < fim:
+                await asyncio.sleep(1)
+                if _enter_apertado():
+                    pulou = True
+                    break
+                if not S.tela_de_login(await self._html(), self.page.url):
+                    await self._assenta()
+                    nav.logados.add(host)
+                    nav.sem_resposta = 0
+                    nav.aviso("     logado, continuando…")
+                    return True
+            nav.recusou_login.add(host)
+            nav.sem_resposta = 0 if pulou else nav.sem_resposta + 1
+            nav.aviso("     pulado (fica como \"selo\": confirme a loja na mão).")
+            return False
+
     async def _abrir(self, url: str, tempo: int) -> Resposta:
         self.reqs.clear()
         resp = await self._ir(url, tempo)
@@ -362,6 +402,9 @@ class Aba:
             raise requests.ReadTimeout(f"a página não carregou em {tempo} s")
         if S.tela_de_verificacao(html):
             if await self._espera_verificacao(urlparse(url).netloc.lower()):
+                html, status = await self._html(), 200
+        if self.nav.logar and S.tela_de_login(html, self.page.url):
+            if await self._espera_login(urlparse(url).netloc.lower()):
                 html, status = await self._html(), 200
         extra = ""
         if self.reqs:  # scripts e chamadas que a página fez (ex.: SDK do gateway carregado depois)
@@ -446,6 +489,8 @@ def _observacao(nav: Navegador, r: SC.Result) -> str:
         return "aberto no navegador: o site está fora do ar"
     if r.status.startswith(("http_", "erro")):
         return "aberto no navegador: o site recusou também"
+    if host in nav.logados:
+        return "lido pelo navegador depois do seu login"
     return "lido pelo navegador" + (" (depois da sua verificação)" if host in nav.humano else "")
 
 
@@ -455,13 +500,15 @@ FECHADO = "erro: navegador fechado"
 def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = None, produto: Produto | None = None,
           produto_quando: str = "alvo", visivel: bool = True, espera_humano: int = 90, so_lojas: bool = True,
           ao_resultado=None, aviso=None, canal: str | None = None, executavel: str | None = None,
-          abas: int = ABAS) -> list[SC.Result]:
+          abas: int = ABAS, logar: bool = False) -> list[SC.Result]:
     """Abre os sites no navegador, `abas` ao mesmo tempo (uma aba para cada), e devolve os resultados no
-    mesmo formato do scraper. Se a janela for fechada, para e devolve o que já leu."""
+    mesmo formato do scraper. Se a janela for fechada, para e devolve o que já leu.
+    logar=True: pausa na parede de login para você entrar com seus dados e lê a loja já logada."""
     falar = aviso or (lambda m: print(m, file=sys.stderr, flush=True))
     if not sites:
         return []
-    nav = Navegador(visivel=visivel, espera_humano=espera_humano, canal=canal, executavel=executavel, aviso=aviso)
+    nav = Navegador(visivel=visivel, espera_humano=espera_humano, canal=canal, executavel=executavel,
+                    aviso=aviso, logar=logar)
     abas = max(1, min(abas, len(sites)))
     falar(f"  Navegador aberto: {nav.canal}{'' if visivel else ' (oculto)'}, {abas} "
           f"{'abas' if abas > 1 else 'aba'} ao mesmo tempo. Não feche a janela dele.")
@@ -549,6 +596,34 @@ def sites_bloqueados(caminho: str) -> list[str]:
     return out
 
 
+def sites_para_login(caminho: str) -> list[str]:
+    """Lojas lidas que só mostram selo (um gateway aparece, mas nenhum confirmado): dá para confirmar logando.
+    De um .json do scraper ou planilha .xlsx; num .txt, as linhas (você escolhe as lojas)."""
+    p = Path(caminho)
+    if p.suffix.lower() == ".txt":
+        return SC.read_sites([str(p)])
+    if p.suffix.lower() == ".json":
+        rows = json.loads(p.read_text(encoding="utf-8"))
+    else:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(p, read_only=True)
+        rows = []
+        for aba in wb.sheetnames:
+            it = wb[aba].iter_rows(values_only=True)
+            cab = [str(c or "") for c in next(it, [])]
+            rows += [dict(zip(cab, linha)) for linha in it]
+    vistos, out = set(), []
+    for r in rows:
+        site = str(r.get("site") or "")
+        gw = str(r.get("gateways") or "")
+        if site.startswith("http") and str(r.get("status") or "") == "ok" and site not in vistos \
+                and "(selo)" in gw and "(confirmado)" not in gw:
+            vistos.add(site)
+            out.append(site)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("entrada", help="varredura .json, planilha .xlsx (aba Verificar manualmente) ou lista .txt")
@@ -559,7 +634,10 @@ def main(argv=None):
     ap.add_argument("--produto-quando", choices=("alvo", "todos"), default=None,
                     help="conferir o produto só nas lojas com o gateway-alvo ou em todas (padrão com --alvo todos)")
     ap.add_argument("--oculto", action="store_true", help="sem janela (sites que pedirem clique são pulados)")
-    ap.add_argument("--espera", type=int, default=90, help="segundos esperando você clicar na verificação")
+    ap.add_argument("--logar", action="store_true",
+                    help="relê as lojas que só mostram selo e pausa para VOCÊ entrar na janela (confirma o gateway "
+                         "logado, com os seus dados; o perfil guarda o login)")
+    ap.add_argument("--espera", type=int, default=90, help="segundos esperando você clicar na verificação/login")
     ap.add_argument("--limite", type=int, help="no máximo N sites")
     ap.add_argument("--abas", type=int, default=ABAS, help=f"sites abertos ao mesmo tempo (padrão {ABAS})")
     ap.add_argument("--canal", choices=("msedge", "chrome"), help="navegador (padrão: Edge, senão Chrome)")
@@ -572,9 +650,12 @@ def main(argv=None):
     elif a.alvo not in S.GATEWAYS:
         ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)} ou todos")
     quando = a.produto_quando or ("todos" if todos else "alvo")
-    sites = sites_bloqueados(a.entrada)[: a.limite] if a.limite else sites_bloqueados(a.entrada)
+    sites = sites_para_login(a.entrada) if a.logar else sites_bloqueados(a.entrada)
+    if a.limite:
+        sites = sites[: a.limite]
     if not sites:
-        print("Nenhum site bloqueado nessa entrada.", file=sys.stderr)
+        print("Nenhuma loja com selo para confirmar." if a.logar else "Nenhum site bloqueado nessa entrada.",
+              file=sys.stderr)
         return []
     if not instalar():
         raise SystemExit("Não consegui instalar o Playwright (pip install playwright).")
@@ -592,7 +673,7 @@ def main(argv=None):
         print(f"  [{i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
 
     res = reler(sites, a.alvo, nicho, produto, quando, visivel=not a.oculto, espera_humano=a.espera,
-                ao_resultado=mostra, canal=a.canal, executavel=a.executavel, abas=a.abas)
+                ao_resultado=mostra, canal=a.canal, executavel=a.executavel, abas=a.abas, logar=a.logar)
     SC.write_outputs(res, a.saida, tuple(x for x in a.formatos.split(",") if x))
     ok = sum(r.status == "ok" for r in res)
     print(f"\nLidos pelo navegador: {ok} de {len(res)}. Arquivos: {a.saida}.*", file=sys.stderr)

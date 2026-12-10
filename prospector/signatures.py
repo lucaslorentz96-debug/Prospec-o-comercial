@@ -277,6 +277,30 @@ def tela_de_verificacao(html: str) -> bool:
         return bool(marcador) or pequena
     return bool(marcador) and pequena
 
+
+# Parede de login: a página pede e-mail/senha para seguir (ex.: o carrinho/checkout só abre logado). Não é a
+# loja em si nem bloqueio de robô; no modo navegador, com --logar, o programa pausa e VOCÊ entra na janela.
+_LOGIN_URL = re.compile(
+    r"/(?:login|entrar|acessar|signin|sign-?in|auth|customer/account(?:/login)?|minha-?conta|conta/(?:entrar|login)|"
+    r"cliente/(?:login|acesso)|account/login|usuario/login|checkout/(?:login|identif))",
+    re.I,
+)
+_LOGIN_PALAVRAS = re.compile(
+    r"fa[cç]a (?:o )?login|fazer login|entrar na (?:sua )?conta|acesse (?:a )?sua conta|acessar (?:a )?sua conta|"
+    r"e-?mail e senha|esqueci (?:a |minha )?senha|login de cliente|identifique-se|digite sua senha|"
+    r"j[aá] (?:sou|tenho) cadastr|entre com (?:seu|sua) (?:e-?mail|conta|login)|fa[cç]a login para continuar",
+    re.I,
+)
+_CAMPO_SENHA = re.compile(r'<input\b[^>]*\btype\s*=\s*["\']?password\b', re.I)
+
+
+def tela_de_login(html: str, url: str = "") -> bool:
+    """True quando a página é uma parede de login: tem campo de senha e ou está num endereço de login/conta,
+    ou traz palavras de login. Conservador (pede campo de senha) para não confundir com um link "Entrar" comum."""
+    if not _CAMPO_SENHA.search(html):
+        return False
+    return bool(_LOGIN_URL.search(url) or _LOGIN_PALAVRAS.search(html[:300_000]))
+
 # Títulos curtos de seção que anunciam os selos de pagamento ("FORMAS DE PAGAMENTO", "Pague com", "Bandeiras"…).
 # Uma imagem dentro do bloco desse título está em contexto de pagamento, mesmo que as classes do HTML sejam genéricas.
 PAY_HEADING = re.compile(

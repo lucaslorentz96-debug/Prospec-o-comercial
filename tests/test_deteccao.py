@@ -800,3 +800,38 @@ if __name__ == "__main__":
                 falhas += 1
                 print(f"FALHA {nome} {e}")
     sys.exit(1 if falhas else 0)
+
+
+# ---------- parede de login (modo navegador --logar) ----------
+
+def test_tela_de_login_detecta_parede():
+    senha = '<form><input type="text" name="email"><input type="password" name="senha"></form>'
+    # campo de senha + endereço de login
+    assert S.tela_de_login(senha, "https://loja.com.br/customer/account/login")
+    assert S.tela_de_login(senha, "https://loja.com.br/minha-conta")
+    # campo de senha + palavras de login (endereço qualquer)
+    assert S.tela_de_login('<h1>Acesse sua conta</h1>' + senha, "https://loja.com.br/x")
+    assert S.tela_de_login('<p>Faça login para continuar</p>' + senha, "https://loja.com.br/checkout")
+
+
+def test_tela_de_login_nao_confunde_loja_normal():
+    # link "Entrar" no cabeçalho, sem campo de senha na página: não é parede de login
+    assert not S.tela_de_login('<a href="/login">Entrar</a><h1>Ofertas</h1>', "https://loja.com.br/")
+    # endereço de login mas sem campo de senha (ex.: página ainda carregando) também não
+    assert not S.tela_de_login("<h1>Bem-vindo</h1>", "https://loja.com.br/login")
+    # campo de senha solto, sem contexto de login (nem endereço, nem palavras)
+    assert not S.tela_de_login('<input type="password">', "https://loja.com.br/produto/x")
+
+
+def test_sites_para_login_pega_so_as_de_selo(tmp_path):
+    from prospector import navegador as NV
+    linhas = [
+        {"site": "https://confirmada.com.br/", "status": "ok", "gateways": "Cielo (confirmado); PayPal (selo)"},
+        {"site": "https://soselo.com.br/", "status": "ok", "gateways": "Cielo (selo); Mercado Pago (selo)"},
+        {"site": "https://provavel.com.br/", "status": "ok", "gateways": "Rede (provável)"},
+        {"site": "https://bloqueada.com.br/", "status": "bloqueado_antibot", "gateways": "Cielo (selo)"},
+        {"site": "https://semgateway.com.br/", "status": "ok", "gateways": ""},
+    ]
+    arq = tmp_path / "v.json"
+    arq.write_text(__import__("json").dumps(linhas), encoding="utf-8")
+    assert NV.sites_para_login(str(arq)) == ["https://soselo.com.br/"]
