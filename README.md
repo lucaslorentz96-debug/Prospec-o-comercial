@@ -88,8 +88,8 @@ As etapas, nesta ordem:
 
 1. **Leitura normal.** Muitas lojas Nuvemshop carregam a verificação "não sou robô" só no formulário de
    newsletter, e a página da loja vem inteira. Antes elas iam por engano para "Verificar manualmente". Agora são
-   lidas normalmente. Um servidor que não aceita conexão em 10 segundos conta como fora do ar, sem esperar duas
-   vezes.
+   lidas normalmente. Um servidor que não aceita a conexão em 10 segundos entra em "não responderam a tempo",
+   e o programa não espera por ele duas vezes.
 2. **2ª tentativa, mais devagar.** Sites lentos, com erro no servidor ou com limite de velocidade são lidos de
    novo no fim. Com o navegador ligado, quem recusou o robô vai direto para o navegador: insistir com o robô
    quase nunca adianta.
