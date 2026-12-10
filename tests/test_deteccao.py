@@ -29,23 +29,23 @@ def test_selo_com_titulo_formas_de_pagamento_e_classes_genericas():
       <h4>FORMAS DE PAGAMENTO</h4>
       <div class="box"><img src="/uploads/2024/rede.png" alt="Rede"><img src="/uploads/visa.png" alt="Visa"></div>
     </div></div></footer>"""
-    assert _rede(html) == "sim"
+    assert _rede(html) == "selo"
 
 
 def test_selo_so_com_alt_e_titulo_em_span():
     html = """<div class="col"><div class="tt"><span>Formas de Pagamento</span></div>
       <div class="ct"><img src="https://cdn.x.com/i/a8f3.webp" alt="Rede"></div></div>"""
-    assert _rede(html) == "sim"
+    assert _rede(html) == "selo"
 
 
 def test_selo_pela_pasta_da_imagem():
-    assert _rede('<div class="x"><img src="/assets/bandeiras/rede.svg"></div>') == "sim"
+    assert _rede('<div class="x"><img src="/assets/bandeiras/rede.svg"></div>') == "selo"
 
 
 def test_selo_sprite_svg_e_background():
-    assert _rede('<div class="formas-pagamento"><svg class="icon"><use href="/i.svg#icon-rede"></use></svg></div>') == "sim"
-    assert _rede('<ul><li class="bandeira" style="background-image:url(/img/b/rede.png)"></li></ul>') == "sim"
-    assert _rede('<div class="pagamentos"><span class="bandeira-rede"></span></div>') == "sim"
+    assert _rede('<div class="formas-pagamento"><svg class="icon"><use href="/i.svg#icon-rede"></use></svg></div>') == "selo"
+    assert _rede('<ul><li class="bandeira" style="background-image:url(/img/b/rede.png)"></li></ul>') == "selo"
+    assert _rede('<div class="pagamentos"><span class="bandeira-rede"></span></div>') == "selo"
 
 
 def test_nao_confunde_redes_sociais_e_cabo_de_rede():
@@ -67,8 +67,8 @@ def test_bloco_de_contato_no_mesmo_rodape_do_titulo_pagamento():
 
 
 def test_frases_de_texto():
-    assert _rede("<p>Pagamento processado com segurança pela Rede. Os dados do cartão não ficam no site.</p>") == "sim"
-    assert _rede("<p>Segurança: Transações processadas pela Rede.</p>") == "sim"
+    assert _rede("<p>Pagamento processado com segurança pela Rede. Os dados do cartão não ficam no site.</p>") == "selo"
+    assert _rede("<p>Segurança: Transações processadas pela Rede.</p>") == "selo"
     assert _rede("<p>Fale conosco Portal Rede Vitória Fechar Cotidiano</p>") == "nao"
     assert _rede("<p>transações financeiras realizadas pela rede de computadores com cartão</p>") == "nao"
     assert _rede("<p>processamento de pagamentos: PagarMe, MercadoPago, Braspag, Cielo, GetNet, eRede, SafraPay</p>") == "nao"
@@ -319,6 +319,8 @@ def test_planilha_de_todos_os_gateways(tmp_path):
         {"site": "https://b.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (provável)", "vende_produto": "nao"},
         {"site": "https://c.com.br/", "status": "ok", "pix": "", "gateways": "PagSeguro/PagBank (confirmado)",
          "vende_produto": "sim"},
+        # rótulo antigo "(media)" = selo
+        {"site": "https://f.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (media)"},
         # leitura antiga (sem as colunas por meio): o "Nuvem Pago" vinha de uma etiqueta de toda loja Nuvemshop
         {"site": "https://d.com.br/", "status": "ok", "gateways": "Nuvem Pago (forte)", "plataforma": "Nuvemshop"},
         # leitura antiga com a Rede como alvo: o filtro de falso positivo da Rede vale também aqui
@@ -332,10 +334,12 @@ def test_planilha_de_todos_os_gateways(tmp_path):
     assert wb.sheetnames[:3] == ["Resumo", "Cielo", "Mercado Pago"]
     assert "PagSeguro PagBank" in wb.sheetnames and "Nuvem Pago" not in wb.sheetnames and "Rede" not in wb.sheetnames
     resumo = [r for r in wb["Resumo"].iter_rows(values_only=True)][1:4]
-    assert resumo[0] == ("Cielo", 2, 1, 1)
+    assert next(wb["Resumo"].iter_rows(values_only=True)) == ("gateway", "lojas", "confirmado", "selo", "provável")
+    assert resumo[0] == ("Cielo", 3, 1, 1, 1)
     cielo = list(wb["Cielo"].iter_rows(values_only=True))
     assert "uso" in cielo[0] and "usa_alvo" not in cielo[0]
     assert [(r[0], r[cielo[0].index("uso")]) for r in cielo[1:]] == [("https://a.com.br/", "confirmado"),
+                                                                       ("https://f.com.br/", "selo"),
                                                                        ("https://b.com.br/", "provável")]
     # com produto: as abas de gateway só têm quem vende
     saida = compilar.main([str(arq), "-o", str(tmp_path / "q.xlsx"), "--produto", "monitor -pressao", "--so-alvo",
@@ -625,6 +629,164 @@ def test_fora_do_ar_e_robots_de_varreduras_anteriores_ficam_no_fim(tmp_path):
     ]), encoding="utf-8")
     assert discover.ja_lidos("Rede", tmp_path) == {"a.com.br", "b.com.br"}
     assert discover.ja_lidos(None, tmp_path) == {"a.com.br", "b.com.br"}
+
+
+
+# ---------- três níveis: confirmado (integração) / selo (logo ou frase) / provável (nome citado) ----------
+
+def _gateways(html: str, alvo: str = "todos") -> Result:
+    res = Result(site="https://loja.com.br/")
+    analyze_html(html, "https://loja.com.br/", res)
+    classify(res, alvo)
+    return res
+
+
+def test_tres_niveis_de_certeza():
+    html = """<head><script src="https://sdk.mercadopago.com/js/v2"></script></head><body>
+      <footer><h4>Formas de pagamento</h4><img src="/img/rede.png" alt="Rede"></footer>
+      <p>Pagamento no cartão de crédito com Getnet.</p></body>"""
+    assert _gateways(html).gateways == "Mercado Pago (confirmado); Rede (selo); Getnet (provável)"
+    assert _gateways(html, "Mercado Pago").usa_alvo == "sim"
+    assert _gateways(html, "Rede").usa_alvo == "selo"
+    assert _gateways(html, "Getnet").usa_alvo == "provavel"
+    # a evidência mais forte vem primeiro
+    res = _gateways(html + '<div class="pagamento"><img src="/b/mercadopago.png"></div>', "Mercado Pago")
+    assert res.evidencia_alvo.startswith("mercadopago.com @")
+
+
+def test_citar_o_gateway_nao_confirma():
+    # caso real (supermercados): a política de privacidade LISTA gateways, dentro do JSON da página
+    politica = ("<script id=\"__NEXT_DATA__\" type=\"application/json\">{\"html\":\"Dados compartilhados com: "
+                "PagarMe, MercadoPago, Braspag, Cielo, GetNet, eRede, SafraPay e Fiserv.\"}</script>")
+    assert "(confirmado)" not in _gateways(politica).gateways
+    # configuração da plataforma com o campo do gateway vazio (caso real: "fingerprintSafrapay":"" em todas as lojas)
+    vazio = ('<script>self.__next_f.push([1,"{\\"useClearSale\\":false,\\"fingerprintGetnet\\":\\"\\",'
+             '\\"fingerprintSafrapay\\":\\"\\",\\"usaSafrapay\\":null}"])</script>')
+    assert _gateways(vazio).gateways == ""
+    # lista de domínios permitidos (Content-Security-Policy) não diz qual gateway a loja usa
+    csp = '<meta http-equiv="Content-Security-Policy" content="script-src https://*.braspag.com.br https://*.cielo.com.br">'
+    assert _gateways(csp).gateways == ""
+    # nome no texto, link para o site do gateway e logo hospedado no gateway: não é integração
+    html = """<p>Pague com Pagar.me. Dúvidas? acesse cielo.com.br</p><a href="https://www.cielo.com.br/">Cielo</a>
+      <img src="https://www.mercadopago.com/org-img/MP3/home/logomp3.gif" alt="Mercado Pago">"""
+    assert "(confirmado)" not in _gateways(html).gateways
+    # já o link de pagamento, o formulário e o script do gateway são integração
+    assert "Mercado Pago (confirmado)" in _gateways(
+        '<a href="https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=1-2">Pagar</a>').gateways
+    assert "PagSeguro/PagBank (confirmado)" in _gateways(
+        '<form action="https://pagseguro.uol.com.br/v2/checkout/payment.html"></form>').gateways
+    assert "Pagar.me (confirmado)" in _gateways(
+        '<script src="https://assets.pagar.me/checkout/1.1.0/checkout.js"></script>').gateways
+    # configuração real dentro de JSON: formas de pagamento da loja (Next.js) e botão do PayPal (Shopify)
+    nextjs = ('<script>self.__next_f.push([1,"{\\"paymentOptions\\":[{\\"name\\":\\"Pagarme\\",'
+              '\\"type\\":\\"PIX\\"}],\\"aviso\\":\\"Pague com Cielo ou Rede\\"}"])</script>')
+    assert _gateways(nextjs).gateways == "Pagar.me (confirmado)"
+    paypal = ('<shopify-accelerated-checkout recommended="{&quot;name&quot;:&quot;paypal&quot;,&quot;wallet_params&quot;:'
+              '{&quot;merchantName&quot;:&quot;Loja da Ana&quot;,&quot;merchantId&quot;:&quot;DKJZ3BLP6AKWU&quot;,'
+              '&quot;sdkUrl&quot;:&quot;https://www.paypal.com/sdk/js?components=buttons&quot;}}">'
+              '</shopify-accelerated-checkout>')
+    assert _gateways(paypal).gateways == "PayPal (confirmado)"
+
+
+def test_shopify_payments_so_quando_ligado():
+    desligado = '<script>var c = {"shopifyPaymentsEnabled":false,"supportsSubscriptions":true};</script>'
+    ligado = '<script>var c = {"shopifyPaymentsEnabled":true};</script>'
+    no_atributo = '<div data-cfg="{&quot;countryCode&quot;:&quot;BR&quot;,&quot;shopifyPaymentsEnabled&quot;:true}"></div>'
+    assert "Shopify Payments" not in _gateways(desligado).gateways
+    assert _gateways(ligado).gateways == "Shopify Payments (confirmado)"
+    assert _gateways(no_atributo).gateways == "Shopify Payments (confirmado)"
+
+
+def test_alt_longo_que_comeca_pelo_nome_do_logo():
+    html = """<div class="formas-pagamento"><img src="/img/pg_mp.png" class="img-pagamento"
+      alt="Mercado Pago logo in blue and white featuring two hands shaking in a handshake"></div>"""
+    assert _gateways(html).gateways == "Mercado Pago (selo)"
+    descricao = '<div class="formas-pagamento"><img src="/i/a.png" alt="Imagem de uma mulher usando capinha rosa"></div>'
+    assert _gateways(descricao).gateways == ""
+
+
+def test_simulador_de_pagamento_da_irroba_confirma():
+    # caso real (lojamegaboots, Irroba): uma aba por forma de pagamento ativa no produto
+    html = """<div id="simulator_payments_board">
+      <a class="accordion-toggle" data-toggle="collapse" data-parent="#simulator_payments_board"
+         href="#pagarmehub_pix"><span>Pix</span> (-5%)</a><div id="pagarmehub_pix">Total: R$ 208,91</div>
+      <a data-parent="#simulator_payments_board" href="#pagarmehub_card">Cartão de Crédito</a>
+      <a data-parent="#simulator_payments_board" href="#pagarmehub_billet">Boleto</a></div>"""
+    res = _gateways(html)
+    assert res.gateways == "Pagar.me (confirmado)"
+    assert (res.pix, res.cartao_credito, res.boleto) == ("Pagar.me", "Pagar.me", "Pagar.me")
+
+
+def test_banner_oficial_do_gateway_e_selo():
+    # caso real (lojaodomdf): banners que o PagSeguro, o Mercado Pago e o Moip dão às lojas
+    html = """<div><img alt="Logotipos de meios de pagamento do PagSeguro"
+      src="//assets.pagseguro.com.br/ps-integration-assets/banners/pagamento/todos_estatico_550_100.gif">
+      <img alt="Mercado Pago - Meios de pagamento" src="https://imgmp.mlstatic.com/org-img/MLB/MP/BANNERS/tipo2.jpg">
+      </div>"""
+    assert _gateways(html).gateways == "Mercado Pago (selo); PagSeguro/PagBank (selo)"
+    # descrição longa de pagamento citando a Rede não vira selo (rede é palavra comum)
+    assert _gateways('<img src="/a.png" alt="Pagamento seguro pela rede bancária do seu banco">').gateways == ""
+
+
+class _Resposta:
+    def __init__(self, html: str):
+        self.status_code, self.content, self.headers = 200, html.encode(), {"content-type": "text/html; charset=utf-8"}
+
+
+class _Leitor:
+    def __init__(self, html: str):
+        self.html, self.urls = html, []
+
+    def get(self, url, max_bytes=None):
+        self.urls.append(url)
+        return _Resposta(self.html)
+
+
+def test_tabela_formas_de_pagamento_da_tray_confirma(monkeypatch):
+    from prospector import scraper
+    monkeypatch.setattr(scraper, "DELAY_SAME_SITE", 0)
+    # caso real (capas25atacado): o tema novo usa data-tab-url; o rodapé só tem os selos Cielo e Mercado Pago
+    produto = """<span data-tab-container-id="#formasPagto"
+      data-tab-url="/mvc/store/product/payment_options?loja=p6nk0thk&IdProd=8226&IdVariacao=%s">Formas</span>"""
+    tabela = """<ul><li id="li_1"><a>Boleto - Vindi</a><img src="/img/pag_boletotraycheckout.png" alt="Boleto - Vindi">
+      <span class="item-parcela">à vista</span></li>
+      <li id="li_2"><a>Pix - Vindi</a><img src="/img/pag_peqpix.png" alt="Pix - Vindi"></li></ul>"""
+    rodape = """<footer><h4>Formas de pagamento</h4><img src="/settings/pg_cielo.png" alt="Cielo" class="img-pagamento">
+      <img src="/settings/pg_mp.png" class="img-pagamento" alt="Mercado Pago logo in blue and white"></footer>"""
+    res = Result(site="https://www.capas25atacado.com.br/")
+    analyze_html(rodape, "https://www.capas25atacado.com.br/", res)
+    leitor = _Leitor(tabela)
+    scraper._tray_formas(leitor, produto, "https://www.capas25atacado.com.br/capinhas/capinha-8226", res)
+    scraper._tray_formas(leitor, produto, "https://www.capas25atacado.com.br/outra-8227", res)  # lê uma vez só
+    assert leitor.urls == ["https://www.capas25atacado.com.br/mvc/store/product/payment_options"
+                           "?loja=p6nk0thk&IdProd=8226&IdVariacao="]
+    classify(res, "todos")
+    assert res.gateways == "Vindi/Yapay (confirmado); Cielo (selo); Mercado Pago (selo)"
+    assert res.pix == "Vindi/Yapay" and res.boleto == "Vindi/Yapay"
+    classify(res, "Cielo")
+    assert res.usa_alvo == "selo"
+
+
+def test_planilha_leitura_antiga_com_selo_vira_selo(tmp_path):
+    from prospector import compilar
+    linhas = [
+        # leitura antiga: "confirmado" só pelo selo
+        {"site": "https://a.com.br/", "status": "ok", "alvo": "Cielo", "usa_alvo": "sim",
+         "gateways": "Cielo (confirmado); Mercado Pago (provável)",
+         "evidencia_alvo": "selo/imagem 'pg_cielo.png img-pagamento' @ https://a.com.br/formas-de-pagamento"},
+        # leitura nova: a integração vem primeiro na evidência
+        {"site": "https://b.com.br/", "status": "ok", "alvo": "Cielo", "usa_alvo": "sim",
+         "gateways": "Cielo (confirmado)",
+         "evidencia_alvo": "cielo.com.br @ https://b.com.br/ | selo/imagem 'cielo.png' @ https://b.com.br/"},
+    ]
+    arq = tmp_path / "v.json"
+    arq.write_text(compilar.json.dumps(linhas), encoding="utf-8")
+    a, b = sorted(compilar.load([str(arq)]), key=lambda r: r["site"])
+    assert (a["usa_alvo"], a["gateways"]) == ("selo", "Cielo (selo); Mercado Pago (provável)")
+    assert (b["usa_alvo"], b["gateways"]) == ("sim", "Cielo (confirmado)")
+    from prospector import discover
+    assert discover._usa(None)({"gateways": "Cielo (selo)"}) and not discover._usa(None)({"gateways": "Cielo (provável)"})
+    assert discover._usa("Cielo")({"alvo": "Cielo", "usa_alvo": "selo"})
 
 
 if __name__ == "__main__":

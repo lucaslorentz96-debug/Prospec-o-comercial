@@ -1,8 +1,9 @@
 """Assinaturas para detectar adquirentes/gateways de pagamento e plataformas de e-commerce.
 
-Cada assinatura tem um nível de evidência (na planilha: "confirmado" = forte ou média, "provável" = fraca):
+Cada assinatura tem um nível de evidência (na planilha: forte = "confirmado", média = "selo", fraca = "provável"):
   - "forte": integração técnica (forma de pagamento ativa no checkout, plugin, script, domínio de API).
-  - "media": selo/logo na área de formas de pagamento, ou frase explícita ("processado pela Rede").
+  - "media": selo/logo na área de formas de pagamento, ou frase explícita ("processado pela Rede"): é o que a
+    loja diz, mas não prova que o gateway está em uso.
   - "fraca": só o nome citado perto de palavras como "pagamento" / "cartão".
 """
 import re
@@ -73,7 +74,8 @@ GATEWAYS = {
         "texto": [r"\bMercado ?Pago\b"],
     },
     "Nuvem Pago": {"forte": [r"nuvempago", r"nuvem-pago", r"pago\.nuvemshop"], "media": [r"(?<![a-z])nuvem[-_ ]?pago(?![a-z])"], "texto": [r"\bNuvem Pago\b"]},
-    "Shopify Payments": {"forte": [r"shopify_payments", r"shopifypayments"], "media": [], "texto": []},
+    # a configuração do botão de pagamento existe em toda loja Shopify; só vale quando diz que está ligado
+    "Shopify Payments": {"forte": [r"shopifypaymentsenabled(?:\\?\"|&quot;)?\s*:\s*true"], "media": [], "texto": []},
     "Yampi Pay": {"forte": [r"yampi-?pay", r"checkout\.yampi"], "media": [], "texto": []},
     "Adyen": {"forte": [r"adyen\.com", r"adyen"], "media": [r"(?<![a-z])adyen(?![a-z])"], "texto": [r"\bAdyen\b"]},
     "EBANX": {"forte": [r"ebanx\.com", r"ebanx"], "media": [r"(?<![a-z])ebanx(?![a-z])"], "texto": [r"\bEBANX\b"]},

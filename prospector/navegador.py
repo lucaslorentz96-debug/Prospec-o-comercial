@@ -585,7 +585,7 @@ def main(argv=None):
     def mostra(i, n, r):
         marca = ""
         if r.usa_alvo != "nao":
-            marca = f">> {a.alvo.upper()} {'CONFIRMADA' if r.usa_alvo == 'sim' else 'provável'} "
+            marca = f">> {a.alvo.upper()} {({'sim': 'CONFIRMADA', 'selo': 'só selo'}).get(r.usa_alvo, 'provável')} "
         if r.vende_produto in ("sim", "provavel"):
             marca += f"[vende {produto.nome}] "
         extra = f" | {r.gateways}" if r.gateways else ""

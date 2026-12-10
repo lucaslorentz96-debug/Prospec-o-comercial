@@ -121,11 +121,11 @@ Com **todos os gateways** (o padrão):
 | Aba | O que tem |
 |---|---|
 | **Resumo** | quantas lojas usam cada gateway; clique no nome do gateway para abrir a aba dele |
-| **Rede**, **Cielo**, **Getnet**, **Mercado Pago**… | uma aba para cada gateway, com as lojas que usam ele. A coluna `uso` diz se é confirmado (verde) ou provável (amarelo). Na busca por produto, só as lojas que vendem o produto; no nicho, só as do nicho |
+| **Rede**, **Cielo**, **Getnet**, **Mercado Pago**… | uma aba para cada gateway, com as lojas que usam ele. A coluna `uso` diz se é confirmado (verde), só o selo (azul) ou provável (amarelo). Na busca por produto, só as lojas que vendem o produto; no nicho, só as do nicho |
 | **monitor** (o produto) | todas as lojas que vendem o produto, com o gateway de cada uma |
 | **conferir monitor** | lojas com gateway que não deixam conferir se vendem o produto |
 | **Outros nichos** | lojas com gateway que não são do nicho: prospects extras que a varredura achou |
-| **Gateway identificado** | todas as lojas com algum gateway confirmado, numa aba só |
+| **Gateway identificado** | todas as lojas com algum gateway confirmado ou com selo, numa aba só (as confirmadas primeiro) |
 | **Verificar manualmente** | sites que bloquearam o robô e o navegador — clique no site e olhe as formas de pagamento no rodapé |
 | **Legenda** | o que significa cada coluna e cada rótulo |
 
@@ -133,18 +133,42 @@ Escolhendo **um gateway só** (ex.: Rede), as abas principais viram **Rede - mon
 **Rede - outros nichos**, e as colunas `usa_alvo` e `evidencia_alvo` mostram a prova daquele gateway, com o
 endereço da página.
 
-### "confirmado" e "provável"
+### "confirmado", "selo" e "provável"
 
-- **confirmado** (ou `sim`) — achamos prova técnica ou visual:
-  - o gateway é **forma de pagamento ativa no checkout** (lojas WooCommerce: lido na API pública do carrinho;
-    Nuvemshop: a janela de meios de pagamento);
-  - plugin ou script do gateway no site (ex.: `woo-rede`, `woo-mercado-pago`, `pagarme`, `cielo`, API
-    `userede.com.br`);
-  - **logo do gateway na área "Formas de pagamento"** (como no rodapé da windistribuidora);
-  - frase explícita ("transações processadas pela Cielo").
-- **provável** — indício que vale conferir:
+São três níveis de certeza (na coluna `gateways`, na coluna `uso` das abas de gateway e no `usa_alvo`):
+
+- **confirmado** (`usa_alvo` = `sim`, verde) — o gateway está **ativo** na loja:
+  - está na lista de formas de pagamento que a própria plataforma monta, a mesma do checkout:
+    - WooCommerce: a API pública do carrinho;
+    - Nuvemshop: a janela de meios de pagamento;
+    - Tray: a tabela "Formas de pagamento" da página do produto;
+    - Irroba: o simulador "Mais formas de pagamento" da página do produto;
+  - ou o site carrega o gateway: o script dele (ex.: `sdk.mercadopago.com`, `assets.pagar.me`), o plugin
+    (`woo-rede`, `woo-mercado-pago`…), o formulário ou link de pagamento, ou a configuração ligada (no Shopify,
+    `shopifyPaymentsEnabled: true` e o botão do PayPal com o ID do lojista).
+
+  Isso só vale nas partes **técnicas** da página: o nome do gateway num texto, num link para o site dele ou numa
+  imagem **não** confirma nada. Exemplo real: a política de privacidade de vários supermercados lista "PagarMe,
+  MercadoPago, Cielo, GetNet, eRede, SafraPay". Isso é só uma lista e não diz qual eles usam.
+- **selo** (`usa_alvo` = `selo`, azul) — a loja **mostra o logo/selo** do gateway na área "Formas de pagamento"
+  (como no rodapé da windistribuidora), põe o banner oficial dele (ex.: o do PagSeguro) ou escreve "transações
+  processadas pela Cielo". É o que a loja diz, mas o
+  selo pode estar lá sem o gateway em uso (tema antigo, selo de enfeite). Exemplo real: a capas25atacado (Tray)
+  mostra os selos da Cielo e do Mercado Pago, mas a tabela de pagamento dela só tem Pix e boleto pela Vindi:
+  sai **Vindi/Yapay (confirmado); Cielo (selo); Mercado Pago (selo)**.
+- **provável** (`usa_alvo` = `provavel`, amarelo) — indício que vale conferir:
   - o nome do gateway no texto perto de palavras de pagamento;
   - plugin instalado, mas que não aparece entre as formas de pagamento ativas (pode estar desativado).
+
+**Por que o robô não entra no checkout?** Ele não cria conta nem preenche dados de ninguém. A tela de pagamento
+da maioria das plataformas só aparece depois de e-mail, CPF e endereço, e o carrinho e o checkout costumam ser
+proibidos para robôs no `robots.txt` (na Tray, por exemplo). O robô lê a lista de formas de pagamento que a
+plataforma já mostra a qualquer visitante, que é a mesma configuração do checkout. Onde ela não aparece, fica o
+selo.
+
+Leituras feitas antes desta versão chamavam o selo de "confirmado". Ao juntar arquivos antigos, o gateway-alvo é
+corrigido pela evidência guardada. O "(confirmado)" de outros gateways nesses arquivos pode ser só selo: releia as
+lojas para separar.
 
 ### Qual gateway faz o Pix, o cartão, o parcelado…
 
@@ -160,7 +184,7 @@ Cada meio tem sua coluna: `pix`, `cartao_credito`, `cartao_parcelado`, `cartao_d
 - **sem marca** = visto na própria loja:
   - WooCommerce: formas de pagamento ativas no checkout (ex.: `rede_credit`, `woo-mercado-pago-pix`);
   - Nuvemshop: a janela "meios de pagamento" da página de produto, com uma aba por gateway;
-  - Tray: os selos "Pix - Vindi", "Cartão de Crédito - Mercado Pago" e a tabela de parcelas do produto.
+  - Tray: a tabela "Formas de pagamento" do produto e os selos "Pix - Vindi", "Cartão de Crédito - Mercado Pago".
 - **(checkout)** = o cliente vai para a página do gateway e escolhe lá (ex.: Checkout Pro do Mercado Pago).
 - **(provável)** = deduzido. Exemplos: o site diz "Pix via Mercado Pago"; a Rede aparece no site e é adquirente
   de cartão; ou a loja só tem um gateway.

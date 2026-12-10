@@ -12,6 +12,7 @@ Regras de boa conduta embutidas:
   - no máximo 5 páginas por site (início + até 3 de pagamento/institucional + 1 produto);
   - lê só o que o próprio site já usa: em lojas WordPress, /wp-json/ e o carrinho vazio; na Tray, a tabela
     "Formas de pagamento" que a página do produto indica;
+  - não cria conta, não preenche dados e não entra no checkout: lê só o que a loja mostra a qualquer visitante;
   - pausa entre requisições ao mesmo site;
   - NÃO contorna proteções anti-bot (Cloudflare/Turnstile etc.): o site é só marcado como "bloqueado_antibot".
 """
@@ -78,7 +79,7 @@ class Result:
     produtos_achados: str = ""  # exemplos com link, ou por que não achou
     loja_virtual: str = ""
     alvo: str = ""  # gateway procurado (ex.: Rede)
-    usa_alvo: str = "nao"  # sim / provavel / nao
+    usa_alvo: str = "nao"  # sim (confirmado) / selo / provavel / nao
     evidencia_alvo: str = ""
     gateways: str = ""
     # qual gateway faz cada meio de pagamento (ver prospector/meios.py)
@@ -99,6 +100,7 @@ class Result:
     _gw: dict = field(default_factory=dict, repr=False)
     _wc: list | None = field(default=None, repr=False)  # formas de pagamento ativas no checkout WooCommerce
     _nuvem: dict = field(default_factory=dict, repr=False)  # Nuvemshop: gateway -> meios (janela de parcelas)
+    _tray: dict | None = field(default=None, repr=False)  # Tray: gateway -> meios (tabela do produto); None = não lida
     _meios: dict = field(default_factory=dict, repr=False)  # meio -> {gateway: nível}
     _parcelas: dict = field(default_factory=dict, repr=False)  # gateway -> (máx. parcelas, máx. sem juros)
     _parc_txt: tuple = (0, 0)  # parcelas anunciadas no texto do site
@@ -242,8 +244,31 @@ def _e_xml(r: requests.Response, html: str) -> bool:
     return inicio.startswith("<?xml") or ("xml" in tipo and "html" not in tipo)
 
 
+# alt longo que começa pelo nome do logo: "Mercado Pago logo in blue and white…", "Logo da Cielo em azul…"
+_ALT_LOGO = re.compile(
+    r"^\s*(?:logo(?:tipo|marca)?|selo|[íi]cone|icon|bandeira)\s+(?:d[aoe]s?\s+|of\s+(?:the\s+)?)?"
+    r"(\S+(?:\s+\S+){0,2}?)(?=\s+(?:em|in|com|with|na|no|representando|representing|featuring|para|for|on)\b"
+    r"|\s*[,.;:(]|\s*$)"
+    r"|^\s*(\S+(?:\s+\S+){0,2}?)\s+(?:logo(?:tipo|marca)?|selo|icon|[íi]cone)\b", re.I)
+
+
+_ALT_PAG = re.compile(r"pagamento|payment|pague|parcel|bandeiras", re.I)
+_MEDIA_SEM_REDE = re.compile("|".join(f"(?:{p})" for gw, sig in S.GATEWAYS.items() if gw != "Rede"
+                                      for p in sig["media"]))
+
+
 def _short(v: str, words: int = 4) -> str:
-    return v if len(v.split()) <= words else ""
+    """alt/title curto vale inteiro; descrição longa só vale pelo nome do logo, quando começa por ele, ou pelos
+    gateways que ela cita quando descreve as formas de pagamento ("Logotipos de meios de pagamento do PagSeguro")."""
+    if len(v.split()) <= words:
+        return v
+    m = _ALT_LOGO.match(v)
+    if m:
+        return m.group(1) or m.group(2)
+    if _ALT_PAG.search(v):
+        nomes = [x.group(0) for x in _MEDIA_SEM_REDE.finditer(v.lower())]
+        return " ".join(nomes + ["pagamento"]) if nomes else ""
+    return ""
 
 
 def _pay_sections(soup: BeautifulSoup) -> set[int]:
@@ -297,6 +322,9 @@ def _img_contexts(soup: BeautifulSoup):
                 if path:
                     parts.append(path.rsplit("/", 1)[-1])
                     dirs.append(path.rsplit("/", 1)[0] if "/" in path else "")
+                    host = urlparse(path if "//" in path else "").netloc.lower()
+                    if host and S.ANY_MEDIA.search(host):  # banner hospedado no gateway (assets.pagseguro.com.br)
+                        parts.append(host)
         srcset = el.get("srcset") if is_img else None
         if srcset:
             first = srcset.split(",")[0].split()
@@ -378,10 +406,76 @@ def _enxuga(html: str, low: str, limite: int = 150_000) -> str:
     return "".join(partes)
 
 
+# ---------------------------------------------------------------------------
+# Parte técnica da página: onde fica a integração com o gateway (endereços de scripts, iframes e formulários,
+# código e configurações dos scripts). Texto, links comuns, imagens e frases dentro de scripts (ex.: a política
+# de privacidade que LISTA gateways: "PagarMe, MercadoPago, Cielo, GetNet, eRede, SafraPay") ficam de fora:
+# citar um gateway não é usar. É nela que as assinaturas "fortes" (→ "confirmado") são procuradas.
+# ---------------------------------------------------------------------------
+_TEC_BLOCOS = re.compile(r"<!--.*?-->|<style\b[^>]*>.*?</style>|(<script\b[^>]*>)(.*?)</script>", re.S)
+_TEC_PARTE = re.compile(r"""<([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|[^<]+""")  # tag (aspas com >) ou texto
+_TEC_ATTR = re.compile(r"""([a-z_:][-a-z0-9_:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
+# JSON dentro de texto de script (Next.js, Shopify): \"nome\":\"Pagarme\", &quot;, <strong>, https:\/\/
+_TEC_ESCAPES = (("\\\\\"", '"'), ('\\"', '"'), ("&quot;", '"'), ("\\\\u003c", "<"), ("\\u003c", "<"),
+                ("\\\\u003e", ">"), ("\\u003e", ">"), ("\\\\/", "/"), ("\\/", "/"))
+_TEC_ASPAS = (re.compile(r'"[^"\n]*"'), re.compile(r"'[^'\n]*'"))
+# campo de configuração vazio ou desligado ("fingerprintSafrapay":"", "useSafrapay":false): não é uso
+_TEC_VAZIO = re.compile(r'"[^"\n]{1,80}"\s*:\s*(?:""|null|false|\[\]|\{\})')
+_TEC_LINK_PAG = re.compile(r"checkout|payment|pagamento|pref_id")
+_TEC_TRAY_ICONE = re.compile(r"pag_peq")  # ícones que a Tray gera a partir dos meios de pagamento ativos
+
+
+def _sem_frases(codigo: str) -> str:
+    """Código/JSON sem as frases: apaga o que está entre aspas e tem espaço ("Dados compartilhados com PagarMe,
+    Cielo…"); endereços, chaves e valores curtos ("name":"Pagarme", "sdkUrl":"https://…") ficam."""
+    for a, b in _TEC_ESCAPES:
+        codigo = codigo.replace(a, b)
+    for rx in _TEC_ASPAS:
+        codigo = rx.sub(lambda m: m.group(0) if not re.search(r"\s", m.group(0)) else '""', codigo)
+    for _ in range(3):  # {"nuvempago":{"enabled":false}} → {"nuvempago":{}} → {}
+        codigo, n = _TEC_VAZIO.subn("", codigo)
+        if not n:
+            break
+    return codigo
+
+
+def _tec_parte(m: re.Match) -> str:
+    nome = m.group(1)
+    if nome is None:
+        return ""  # texto visível
+    keep = []
+    for a in _TEC_ATTR.finditer(m.group(2)):
+        k, v = a.group(1), a.group(2)
+        if v[:1] in "\"'":
+            v = v[1:-1]
+        if k in ("src", "data-src", "action") or (k == "href" and nome != "a"):
+            if nome in ("img", "source") and not _TEC_TRAY_ICONE.search(v):
+                continue  # imagem com o logo do gateway é selo, não integração
+            keep.append(f'{k}="{v}"')
+        elif k == "href" and _TEC_LINK_PAG.search(v):  # link que leva ao pagamento (ex.: link de pagamento)
+            keep.append(f'href="{v}"')
+        elif k.startswith("data-") or v[:1] in "{[":  # data-* e configurações em JSON (ex.: botões do Shopify)
+            keep.append(f'{k}="{_sem_frases(v)}"')
+    return f"<{nome} {' '.join(keep)}>" if keep else f"<{nome}>"
+
+
+def _tecnico(low: str) -> str:
+    """Parte técnica do HTML (em minúsculas): tags com src/href/action/data-*, e o código dos scripts sem frases."""
+    out, pos = [], 0
+    for m in _TEC_BLOCOS.finditer(low):
+        out.append(_TEC_PARTE.sub(_tec_parte, low[pos:m.start()]))
+        if m.group(1):  # <script>: o endereço (src) e o código, sem as frases
+            out.append(_TEC_PARTE.sub(_tec_parte, m.group(1)) + _sem_frases(m.group(2)) + "</script>")
+        pos = m.end()
+    out.append(_TEC_PARTE.sub(_tec_parte, low[pos:]))
+    return "".join(out)
+
+
 def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None = None) -> tuple[str, list[str]]:
     """Analisa uma página (um único parse). Retorna (texto_visível, links_internos_de_pagamento)."""
     html = S.RUIDO_HTML.sub("", html)
     low = html.lower()
+    tec = _tecnico(low)
     soup = BeautifulSoup(_enxuga(html, low), "lxml")
 
     # Plataforma
@@ -389,12 +483,12 @@ def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None 
     if plats:
         _add(res, "plataforma", sorted(plats), limit=10)
 
-    # Gateways — nível forte (scripts, plugins, domínios de API)
+    # Gateways — nível forte (scripts, plugins, domínios de API), só na parte técnica da página
     for gw, sig in S.GATEWAYS.items():
         for pat in sig["forte"]:
-            m = re.search(pat, low)
+            m = re.search(pat, tec)
             if m:
-                ctx = low[max(0, m.start() - 40): m.end() + 40]
+                ctx = tec[max(0, m.start() - 40): m.end() + 40]
                 if gw == "Rede" and S.REDE_FALSE_POSITIVE.search(ctx):
                     continue
                 res._gw.setdefault(gw, []).append(("forte", f"{m.group(0)} @ {page_url}"))
@@ -440,6 +534,20 @@ def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None 
         for gw, (mx, sj) in parcelas.items():
             a, b = res._parcelas.get(gw, (0, 0))
             res._parcelas[gw] = (max(a, mx), max(b, sj))
+
+    # Irroba: o simulador "Mais formas de pagamento" do produto tem uma aba por forma de pagamento ATIVA
+    # (#pagarmehub_pix, #pagarmehub_card…): o gateway delas está em uso
+    ids = [a["href"][1:] for a in soup.select('[data-parent="#simulator_payments_board"][href^="#"]')]
+    if ids:
+        ativos: dict[str, list[str]] = {}
+        for i in ids:
+            for meio, gw, nivel in M.meios_do_id(i):
+                M.adiciona(res, meio, gw, nivel)
+                if gw in S.GATEWAYS and i not in ativos.setdefault(gw, []):
+                    ativos[gw].append(i)
+        for gw, v in ativos.items():
+            res._gw.setdefault(gw, []).insert(0, ("forte", "forma de pagamento ativa na loja (simulador de "
+                                                           f"pagamento do produto: {', '.join(v[:4])}) @ {page_url}"))
 
     # Metadados e links (antes de remover scripts)
     if not res.titulo and soup.title:
@@ -598,7 +706,26 @@ def _check_wp_json(f: Fetcher, page_url: str, res: Result):
             return
 
 
-ROTULO = {"forte": "confirmado", "media": "confirmado", "fraca": "provável"}
+# Três níveis de certeza do gateway (coluna "gateways"):
+#   confirmado = integração real: forma de pagamento ativa no checkout, plugin instalado ou script/domínio do
+#                gateway carregado pela página (~99%);
+#   selo       = a loja mostra o logo/selo do gateway na área de pagamento ou escreve "processado pela X": é o que
+#                ela diz, mas não comprova a integração (o logo pode estar lá sem o gateway em uso);
+#   provável   = só o nome citado perto de "pagamento"/"cartão".
+ROTULO = {"forte": "confirmado", "media": "selo", "fraca": "provável"}
+USO = {"forte": "sim", "media": "selo", "fraca": "provavel"}  # usa_alvo do gateway-alvo
+NIVEL = {"forte": 0, "media": 1, "fraca": 2}
+ORDEM_USO = {"sim": 0, "selo": 1, "provavel": 2, "nao": 3}
+
+
+def nivel_de(ev: list) -> str:
+    """Melhor nível de uma lista de evidências [(nível, texto)]."""
+    return min((lvl for lvl, _ in ev), key=NIVEL.get, default="fraca")
+
+
+def tem_gateway(r) -> bool:
+    """Loja com algum gateway confirmado ou com selo (o "provável" sozinho não conta)."""
+    return "(confirmado)" in r.gateways or "(selo)" in r.gateways
 
 
 def _aplica_checkout(res: Result):
@@ -633,15 +760,14 @@ def _aplica_checkout(res: Result):
 
 def classify(res: Result, alvo: str):
     _aplica_checkout(res)
-    levels = {}
-    for gw, ev in res._gw.items():
-        levels[gw] = "forte" if any(l == "forte" for l, _ in ev) else "media" if any(l == "media" for l, _ in ev) else "fraca"
-    order = {"forte": 0, "media": 0, "fraca": 1}
-    res.gateways = "; ".join(f"{gw} ({ROTULO[lvl]})" for gw, lvl in sorted(levels.items(), key=lambda x: (order[x[1]], x[0])))
+    levels = {gw: nivel_de(ev) for gw, ev in res._gw.items()}
+    res.gateways = "; ".join(f"{gw} ({ROTULO[lvl]})" for gw, lvl in sorted(levels.items(), key=lambda x: (NIVEL[x[1]], x[0])))
     res.alvo = alvo
     if alvo in levels:
-        res.usa_alvo = "sim" if levels[alvo] in ("forte", "media") else "provavel"
-        res.evidencia_alvo = " | ".join(e for _, e in res._gw[alvo][:3])
+        res.usa_alvo = USO[levels[alvo]]
+        # a evidência mais forte primeiro: é ela que explica o nível
+        melhores = sorted(res._gw[alvo], key=lambda x: NIVEL[x[0]])
+        res.evidencia_alvo = " | ".join(dict.fromkeys(e for _, e in melhores[:3]))
     M.preencher(res)
 
 
@@ -756,9 +882,14 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
 
 def _tray_formas(f: Fetcher, html: str, page_url: str, res: Result):
     """Tray: a página de produto indica onde está a tabela "Formas de pagamento" (data-url); uma leitura
-    dela mostra cada meio com o gateway ("Pix - Vindi", "Cartão Visa") e as parcelas."""
+    dela mostra cada meio com o gateway ("Pix - Vindi", "Cartão Visa") e as parcelas.
+
+    A tabela sai da configuração de pagamento da loja (a mesma do checkout), então o gateway que aparece nela
+    está ATIVO: vale como "confirmado". O carrinho e o checkout da Tray são proibidos para robôs (robots.txt),
+    e esta tabela é o que dá para ler. Ela pode não ter todos os meios (depende do preço do produto): o que
+    não aparece nela não é rebaixado."""
     m = M.TRAY_FORMAS_URL.search(html)
-    if not m or res._parcelas:
+    if not m or res._tray is not None:
         return
     url = urljoin(page_url, m.group(1).replace("&amp;", "&").replace("%s", ""))
     time.sleep(DELAY_SAME_SITE)
@@ -769,8 +900,17 @@ def _tray_formas(f: Fetcher, html: str, page_url: str, res: Result):
     if r.status_code >= 400:
         return
     achados, direto, parcelas = M.tray_formas(BeautifulSoup(_texto(r), "lxml"))
+    res._tray = {}
     for meio, gw, nivel in achados:
         M.adiciona(res, meio, gw, nivel)
+        if gw in S.GATEWAYS:
+            res._tray.setdefault(gw, [])
+            if meio not in res._tray[gw]:
+                res._tray[gw].append(meio)
+    for gw, meios in res._tray.items():
+        quais = ", ".join(NOMES_MEIOS.get(x, x) for x in meios)
+        res._gw.setdefault(gw, []).insert(0, ("forte", f"forma de pagamento ativa na loja (Tray, tabela "
+                                                       f"\"Formas de pagamento\" do produto: {quais}) @ {url}"))
     res._cartao_direto = res._cartao_direto or direto
     res._parcelas.update(parcelas)
     res.paginas_lidas += 1
@@ -781,8 +921,7 @@ FIELDS = [k for k in Result.__dataclass_fields__ if not k.startswith("_")]
 
 def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] = ("csv", "xlsx", "json")):
     rows = [{k: getattr(r, k) for k in FIELDS} for r in results]
-    order = {"sim": 0, "provavel": 1, "nao": 2}
-    rows.sort(key=lambda x: (order.get(x["usa_alvo"], 3), not x["nicho"], x["status"] != "ok", x["site"]))
+    rows.sort(key=lambda x: (ORDEM_USO.get(x["usa_alvo"], 4), not x["nicho"], x["status"] != "ok", x["site"]))
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
     if "json" in formatos:
         with open(prefix + ".json", "w", encoding="utf-8") as fh:
@@ -805,7 +944,7 @@ def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] 
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF")
             c.fill = PatternFill("solid", fgColor="1F3A5F")
-        fills = {"sim": "D9F2E3", "provavel": "FFF4CE"}
+        fills = {"sim": "D9F2E3", "selo": "DDEBF7", "provavel": "FFF4CE"}
         for row in rows:
             ws.append([row[k] for k in FIELDS])
             if row["usa_alvo"] in fills:
@@ -911,8 +1050,8 @@ class Tela:
     def interessa(self, r: Result) -> bool:
         if self.produto is not None:
             return r.vende_produto in ("sim", "provavel") and (self.todos or r.usa_alvo != "nao")
-        if self.todos:  # todos os gateways: lojas com gateway confirmado (no nicho, se houver)
-            return "(confirmado)" in r.gateways and (self.nicho is None or bool(r.nicho))
+        if self.todos:  # todos os gateways: lojas com gateway confirmado ou com selo (no nicho, se houver)
+            return tem_gateway(r) and (self.nicho is None or bool(r.nicho))
         return r.usa_alvo != "nao"
 
     def linha(self, r: Result):
@@ -926,7 +1065,7 @@ class Tela:
             print(f"\r  >> {r.site}{prod}  | {r.gateways or 'gateway não identificado'}" + " " * 10,
                   file=sys.stderr, flush=True)
             return
-        achou = "CONFIRMADA" if r.usa_alvo == "sim" else "provável"
+        achou = {"sim": "CONFIRMADA", "selo": "só selo", "provavel": "provável"}.get(r.usa_alvo, "")
         onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
         print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}" + " " * 20,
               file=sys.stderr, flush=True)
@@ -936,6 +1075,7 @@ class Tela:
         partes = [extra] if extra else []
         if not self.todos:
             partes.append(f"{a.alvo} confirmada: {sum(x.usa_alvo == 'sim' for x in results)}  "
+                          f"só selo: {sum(x.usa_alvo == 'selo' for x in results)}  "
                           f"provável: {sum(x.usa_alvo == 'provavel' for x in results)}")
         elif self.produto is None:
             partes.append("lojas com gateway identificado" + (" no nicho" if self.nicho is not None else "")
@@ -962,7 +1102,7 @@ def main(argv=None, ao_salvar=None):
     ap.add_argument("--produto-quando", choices=("alvo", "todos"), default=None,
                     help="conferir o produto só nas lojas com o gateway-alvo (padrão) ou em todas")
     ap.add_argument("--so-lojas", action="store_true", help="só aprofunda sites que parecem loja virtual")
-    ap.add_argument("--so-alvo", action="store_true", help="na saída, manter só quem usa o gateway-alvo (sim/provavel)")
+    ap.add_argument("--so-alvo", action="store_true", help="na saída, manter só quem usa o gateway-alvo (sim/selo/provavel)")
     ap.add_argument("--tela-so-alvo", action="store_true",
                     help="na tela, mostra só o progresso e as lojas que usam o gateway-alvo")
     ap.add_argument("--so-nicho", action="store_true", help="na saída, manter só sites do nicho")
@@ -1007,7 +1147,7 @@ def main(argv=None, ao_salvar=None):
             tela.linha(r)
             tela.contador(rotulo, i, n, results, extra)
         else:
-            flag = {"sim": f"{a.alvo} ✔", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
+            flag = {"sim": f"{a.alvo} ✔", "selo": f"{a.alvo} selo", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
             nflag = "[nicho]" if r.nicho else ("[produto]" if r.vende_produto in ("sim", "provavel") else "")
             print(f"[{i}/{n}] {r.status:<18} {flag:<10} {nflag:<9} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
 
@@ -1098,8 +1238,11 @@ def main(argv=None, ao_salvar=None):
         results = [r for r in results if r.nicho]
     write_outputs(results, a.saida, formatos)
     n = sum(r.usa_alvo == "sim" for r in results)
-    resumo = (f"{n} lojas com {a.alvo} confirmada" if not todos else
-              f"{len(results)} sites, {sum('(confirmado)' in r.gateways for r in results)} com gateway identificado")
+    n_selo = sum(r.usa_alvo == "selo" for r in results)
+    so_selo = sum(tem_gateway(r) and "(confirmado)" not in r.gateways for r in results)
+    resumo = (f"{n} lojas com {a.alvo} confirmada" + (f", {n_selo} só com o selo" if n_selo else "") if not todos else
+              f"{len(results)} sites, {sum('(confirmado)' in r.gateways for r in results)} com gateway confirmado"
+              + (f", {so_selo} só com selo" if so_selo else ""))
     if produto is not None:
         resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.nome}"
     if a.tela_so_alvo:

@@ -15,12 +15,12 @@ Abas geradas com --alvo todos (padrão):
   conferir <produto>     lojas com gateway que não deixam conferir o produto  [com --produto]
   Outros nichos          lojas com gateway fora do nicho: prospects extras  [com --nicho]
 Abas geradas com --alvo <gateway> (ex.: --alvo Rede):
-  <alvo> - <nicho>       lojas do nicho que usam o gateway-alvo (sim e provável)  [com --nicho]
+  <alvo> - <nicho>       lojas do nicho que usam o gateway-alvo (sim, selo e provável)  [com --nicho]
   <alvo> - outros nichos lojas de outros nichos que usam o gateway-alvo: prospects extras  [com --nicho]
   <alvo>                 lojas que usam o gateway-alvo  [sem --nicho]
   <alvo> - <produto>     lojas com o gateway-alvo que vendem o produto (ex.: Rede - monitor)  [com --produto]
 Sempre:
-  Gateway identificado   lojas com qualquer gateway confirmado — útil para ofertar troca de adquirente
+  Gateway identificado   lojas com gateway confirmado ou com selo — útil para ofertar troca de adquirente
   Verificar manualmente  lojas que bloquearam o robô (anti-bot/403); com --nicho, só as do nicho ou de
                          plataformas com integração nativa do alvo (ex.: Wbuy)
   Todos                  tudo, sem duplicatas
@@ -42,7 +42,21 @@ from .produto import Produto
 COLS = ["site", "titulo", "nicho", "usa_alvo", "evidencia_alvo", "gateways", *MEIOS, "plataforma", "emails",
         "telefones", "whatsapp", "instagram", "cnpj", "status", "observacao", "descricao", "url_final"]
 COLS_PRODUTO = ["vende_produto", "produtos_achados"]  # entram depois de "titulo" na busca por produto
-ROTULOS_ANTIGOS = {"(forte)": "(confirmado)", "(media)": "(confirmado)", "(fraca)": "(provável)"}
+ROTULOS_ANTIGOS = {"(forte)": "(confirmado)", "(media)": "(selo)", "(fraca)": "(provável)"}
+USO = {"sim": 0, "selo": 1, "provavel": 2, "nao": 3}  # usa_alvo, do mais certo para o menos
+ORDEM_NIVEL = {"confirmado": 0, "selo": 1, "provável": 2}
+_SO_SELO = re.compile(r"^(?:selo/imagem '|texto ')")
+
+
+def _so_selo(evidencia: str) -> bool:
+    """Evidência só de selo/frase (sem integração): leituras antigas chamavam isso de "confirmado"."""
+    partes = [p for p in (evidencia or "").split(" | ") if p]
+    return bool(partes) and all(_SO_SELO.match(p) for p in partes)
+
+
+def _rank_gw(r: dict) -> int:
+    gw = r.get("gateways", "")
+    return 0 if "(confirmado)" in gw else 1 if "(selo)" in gw else 2
 
 
 def _still_valid(row: dict, alvo: str) -> bool:
@@ -99,6 +113,11 @@ def load(paths: list[str]) -> list[dict]:
             gw = r.get("gateways", "")
             for velho, novo in ROTULOS_ANTIGOS.items():
                 gw = gw.replace(velho, novo)
+            if r.get("usa_alvo") == "sim" and _so_selo(r.get("evidencia_alvo", "")):
+                # leitura antiga: o gateway-alvo era "confirmado" só pelo selo ou por uma frase
+                r["usa_alvo"] = "selo"
+                if r.get("alvo"):
+                    gw = gw.replace(f"{r['alvo']} (confirmado)", f"{r['alvo']} (selo)")
             if "pix" not in r and "Nuvem Pago" in gw:
                 # leituras de antes das colunas por meio de pagamento contavam a etiqueta "nuvempay-logo", que a
                 # Nuvemshop põe em todas as lojas: não dizem se a loja usa o Nuvem Pago
@@ -128,12 +147,12 @@ def load(paths: list[str]) -> list[dict]:
     return list(rows.values())
 
 
-_NIVEL = re.compile(r"^(.+?) \((confirmado|provável)\)$")
+_NIVEL = re.compile(r"^(.+?) \((confirmado|selo|provável)\)$")
 ABAS_FIXAS = {"resumo", "gateway identificado", "verificar manualmente", "todos", "legenda"}
 
 
 def niveis(r: dict) -> dict[str, str]:
-    """'Rede (confirmado); Cielo (provável)' → {'Rede': 'confirmado', 'Cielo': 'provável'}.
+    """'Rede (confirmado); Cielo (selo)' → {'Rede': 'confirmado', 'Cielo': 'selo'}.
 
     Leituras antigas feitas com a Rede como alvo passam de novo pelo filtro de falso positivo da Rede."""
     out = {}
@@ -141,7 +160,7 @@ def niveis(r: dict) -> dict[str, str]:
         m = _NIVEL.match(parte.strip())
         if m:
             out[m.group(1)] = m.group(2)
-    if ("Rede" in out and (r.get("alvo") or "Rede") == "Rede" and r.get("usa_alvo") in ("sim", "provavel")
+    if ("Rede" in out and (r.get("alvo") or "Rede") == "Rede" and r.get("usa_alvo") in ("sim", "selo", "provavel")
             and not _still_valid(r, "Rede")):
         del out["Rede"]
     return out
@@ -149,6 +168,16 @@ def niveis(r: dict) -> dict[str, str]:
 
 def _nome_aba(nome: str) -> str:
     return re.sub(r"[\[\]:*?/\\]", " ", nome).strip()[:31]
+
+
+NIVEIS_TXT = (
+    "confirmado = o gateway está ATIVO na loja: aparece na lista de formas de pagamento que a própria plataforma "
+    "monta (checkout do WooCommerce, janela de parcelas da Nuvemshop, tabela \"Formas de pagamento\" do produto na "
+    "Tray, simulador de pagamento da Irroba), ou o site carrega o plugin/script dele. É a prova mais forte. "
+    "selo = a loja mostra o logo/selo dele na área de formas de pagamento, ou escreve \"pagamento processado pela "
+    "X\": é o que a loja diz, mas o selo pode estar lá sem o gateway em uso (tema antigo, selo de enfeite). "
+    "provável = indício: o nome aparece no texto perto de palavras de pagamento, ou o plugin está instalado mas NÃO "
+    "aparece entre as formas de pagamento ativas (pode estar desativado). Confira no site.")
 
 
 def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None = None) -> list[tuple[str, str]]:
@@ -168,12 +197,7 @@ def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None 
             ("Abas com o nome do gateway",
              "Uma aba para cada gateway (Rede, Cielo, Getnet, Stone, Mercado Pago, PagBank…) com as lojas que usam "
              "ele" + so + ". Uma loja com 2 gateways aparece nas 2 abas."),
-            ("uso",
-             "confirmado = achamos prova técnica (o gateway é forma de pagamento ATIVA no checkout, ou há plugin/"
-             "script dele no site), o selo dele na área de formas de pagamento, ou uma frase explícita (ex.: "
-             "\"pagamento processado pela Cielo\"). provável = indício: o nome aparece no texto perto de palavras "
-             "de pagamento, ou o plugin está instalado mas NÃO aparece entre as formas de pagamento ativas (pode "
-             "estar desativado). Confira no site."),
+            ("uso", NIVEIS_TXT),
         ]
         if produto:
             abas += [(f"Aba \"{produto}\"", f"Todas as lojas que vendem {produto}, com o gateway de cada uma "
@@ -185,13 +209,19 @@ def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None 
                       f"Lojas com gateway que não são do nicho {nicho}: prospects extras que a varredura encontrou.")]
         return abas + itens_produto + _legenda_comum(alvo, nicho, plats)
     abas = [(f"Aba \"{alvo} - {produto}\"",
-             f"Lojas que usam a {alvo} E vendem {produto}. Verde = gateway confirmado; amarelo = provável.")
+             f"Lojas que usam a {alvo} E vendem {produto}. Verde = gateway confirmado; azul = só o selo; "
+             "amarelo = provável.")
             ] if produto else []
     return abas + itens_produto + [
         ("usa_alvo = sim",
-         f"A loja usa a {alvo}. Achamos prova técnica (a {alvo} é forma de pagamento ATIVA no checkout, ou há "
-         f"plugin/script da {alvo} no site), ou o logo/selo da {alvo} na área de formas de pagamento, ou uma "
-         f"frase explícita (ex.: \"pagamento processado pela {alvo}\")."),
+         f"Confirmado: a {alvo} está ATIVA na loja. Ela aparece na lista de formas de pagamento que a própria "
+         f"plataforma monta (checkout do WooCommerce, janela de parcelas da Nuvemshop, tabela \"Formas de "
+         f"pagamento\" do produto na Tray, simulador de pagamento da Irroba), ou o site carrega o plugin/script "
+         f"da {alvo}. É a prova mais forte."),
+        ("usa_alvo = selo",
+         f"A loja mostra o logo/selo da {alvo} na área de formas de pagamento, ou escreve \"pagamento processado "
+         f"pela {alvo}\". É o que a loja diz, mas o selo pode estar lá sem a {alvo} em uso (tema antigo, selo de "
+         f"enfeite). Confira antes de usar como certeza."),
         ("usa_alvo = provavel",
          f"Indício: o nome {alvo} aparece no texto perto de palavras de pagamento, ou o plugin da {alvo} está "
          f"instalado mas NÃO aparece entre as formas de pagamento ativas (pode estar desativado). Confira no site."),
@@ -200,7 +230,7 @@ def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None 
         *([(f"Aba \"{alvo} - outros nichos\"",
             f"Lojas com {alvo} que não são do nicho {nicho}: prospects extras que a varredura encontrou.")]
           if nicho else []),
-        ("Cores", "Verde = usa (sim). Amarelo = provável."),
+        ("Cores", "Verde = confirmado (sim). Azul = só o selo. Amarelo = provável."),
     ]
 
 
@@ -209,11 +239,12 @@ def _legenda_comum(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple
     return [
         ("gateways",
          "Todos os gateways/adquirentes achados no site. "
-         + ("(confirmado) e (provável): mesmas regras da coluna \"uso\"." if todos else
-            "(confirmado) = mesma regra do \"sim\"; (provável) = mesma regra do \"provável\".")),
+         + ("(confirmado), (selo) e (provável): mesmas regras da coluna \"uso\"." if todos else
+            "(confirmado) = mesma regra do \"sim\"; (selo) = do \"selo\"; (provável) = do \"provável\".")),
         ("pix / cartao_credito / cartao_debito / boleto",
          "Qual gateway faz cada meio de pagamento. Sem marca = visto na própria loja (formas ativas no checkout "
-         "do WooCommerce, janela de parcelas da Nuvemshop, selos \"Pix - Vindi\" da Tray). "
+         "do WooCommerce, janela de parcelas da Nuvemshop, tabela \"Formas de pagamento\" e selos \"Pix - Vindi\" "
+         "da Tray). "
          "(checkout) = o cliente é levado à página do gateway e escolhe lá (cartão, Pix ou boleto). "
          "(provável) = deduzido (ex.: o site cita a Rede e a Rede é adquirente de cartão). Vazio = o site não mostra."),
         ("cartao_parcelado",
@@ -252,8 +283,10 @@ def _legenda_comum(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple
          + (f"{', '.join(plats)}" if todos else f"com integração nativa com a {alvo} ({', '.join(plats)})")
          + (f" e os sites do nicho {nicho}." if nicho else ".")),
         ("Aba \"Gateway identificado\"",
-         "Todas as lojas com pelo menos um gateway confirmado, numa aba só (útil para ofertar troca de adquirente)."),
-        *([("Cores", "Nas abas de gateway: verde = confirmado; amarelo = provável.")] if todos else []),
+         "Todas as lojas com pelo menos um gateway confirmado ou com selo, numa aba só (útil para ofertar troca de "
+         "adquirente). As confirmadas vêm primeiro."),
+        *([("Cores", "Nas abas de gateway: verde = confirmado; azul = só o selo; amarelo = provável.")]
+          if todos else []),
     ]
 
 
@@ -286,15 +319,14 @@ def main(argv=None) -> Path:
         if r.get("usa_alvo") != "nao" and not _still_valid(r, a.alvo):
             r["usa_alvo"], r["evidencia_alvo"] = "nao", ""
         r["_niveis"] = niveis(r)
-    order = {"sim": 0, "provavel": 1, "nao": 2}
     vende = {"sim": 0, "provavel": 1}
-    rows.sort(key=lambda r: (0 if todos else order.get(r.get("usa_alvo"), 3), vende.get(r.get("vende_produto"), 2),
-                             not r.get("nicho"), "(confirmado)" not in r.get("gateways", ""), r["site"]))
+    rows.sort(key=lambda r: (0 if todos else USO.get(r.get("usa_alvo"), 4), vende.get(r.get("vende_produto"), 2),
+                             not r.get("nicho"), _rank_gw(r), r["site"]))
     plats = [p.strip() for p in a.plataformas_alvo.split(",") if p.strip()]
     na_plat = lambda r: any(p in r.get("plataforma", "") for p in plats)  # noqa: E731
     produto = Produto(a.produto) if a.produto else None
 
-    com_alvo = [r for r in rows if r.get("usa_alvo") in ("sim", "provavel")]
+    com_alvo = [r for r in rows if r.get("usa_alvo") in ("sim", "selo", "provavel")]
     abas: dict[str, list[dict]] = {}
     gw_da_aba: dict[str, str] = {}  # com --alvo todos: aba → gateway dela
 
@@ -320,7 +352,7 @@ def main(argv=None) -> Path:
             for gw in r["_niveis"]:
                 por_gw.setdefault(gw, []).append(r)
         for gw in sorted(por_gw, key=lambda g: (-len(por_gw[g]), g.lower())):
-            nova_aba(gw, sorted(por_gw[gw], key=lambda r: (r["_niveis"][gw] != "confirmado",
+            nova_aba(gw, sorted(por_gw[gw], key=lambda r: (ORDEM_NIVEL.get(r["_niveis"][gw], 3),
                                                          vende.get(r.get("vende_produto"), 2), r["site"])), gw)
         if produto is not None:
             conferir = [r for r in rows if r["_niveis"] and r.get("vende_produto") == "nao_verificado"]
@@ -330,7 +362,7 @@ def main(argv=None) -> Path:
             nova_aba("Outros nichos", [r for r in rows if r["_niveis"] and not r.get("nicho")])
     elif produto is not None:
         vendem = [r for r in rows if r.get("vende_produto") in ("sim", "provavel")]
-        nova_aba(f"{a.alvo} - {produto.nome}", [r for r in vendem if r.get("usa_alvo") in ("sim", "provavel")])
+        nova_aba(f"{a.alvo} - {produto.nome}", [r for r in vendem if r.get("usa_alvo") in ("sim", "selo", "provavel")])
         conferir = [r for r in com_alvo if r.get("vende_produto") == "nao_verificado"]
         if conferir:
             nova_aba(f"{a.alvo} - conferir {produto.nome}", conferir)
@@ -340,7 +372,7 @@ def main(argv=None) -> Path:
     else:
         nova_aba(a.alvo, com_alvo)
     principais = list(abas)
-    abas["Gateway identificado"] = [r for r in rows if "(confirmado)" in r.get("gateways", "")]
+    abas["Gateway identificado"] = sorted((r for r in rows if _rank_gw(r) < 2), key=_rank_gw)
     bloqueados = [r for r in rows if r.get("status", "").startswith(("bloqueado_antibot", "http_403"))]
     if produto is not None:
         bloqueados = [r for r in bloqueados if produto.match_domain(_host(r["site"])) or na_plat(r)]
@@ -362,7 +394,8 @@ def main(argv=None) -> Path:
     wb = Workbook()
     wb.remove(wb.active)
     cab = PatternFill("solid", fgColor="1F3A5F")
-    cores = {"sim": "D9F2E3", "provavel": "FFF4CE", "confirmado": "D9F2E3", "provável": "FFF4CE"}
+    cores = {"sim": "D9F2E3", "selo": "DDEBF7", "provavel": "FFF4CE",
+             "confirmado": "D9F2E3", "provável": "FFF4CE"}  # verde / azul / amarelo
     link = Font(color="0563C1", underline="single")
 
     def cabecalho(ws, nomes):
@@ -375,15 +408,15 @@ def main(argv=None) -> Path:
         ws = wb.create_sheet("Resumo")
         quais = (f"que vendem {produto.nome}" if produto is not None
                  else f"do nicho {a.nicho}" if a.nicho else "")
-        cabecalho(ws, ["gateway", f"lojas {quais}".strip(), "confirmado", "provável"])
+        cabecalho(ws, ["gateway", f"lojas {quais}".strip(), "confirmado", "selo", "provável"])
         for nome, gw in gw_da_aba.items():
-            conf = sum(r["_niveis"][gw] == "confirmado" for r in abas[nome])
-            ws.append([gw, len(abas[nome]), conf, len(abas[nome]) - conf])
+            conta = {n: sum(r["_niveis"][gw] == n for r in abas[nome]) for n in ORDEM_NIVEL}
+            ws.append([gw, len(abas[nome]), conta["confirmado"], conta["selo"], conta["provável"]])
             c = ws.cell(row=ws.max_row, column=1)
             c.hyperlink, c.font = Hyperlink(ref=c.coordinate, location=f"'{nome}'!A1"), link
         ws.append([])
         ws.append(["Clique no nome do gateway para abrir a aba dele. Uma loja com 2 gateways conta nos 2."])
-        for col, w in zip("ABCD", (28, 24, 14, 14)):
+        for col, w in zip("ABCDE", (28, 24, 14, 14, 14)):
             ws.column_dimensions[col].width = w
         ws.freeze_panes = "A2"
     for nome, lista in abas.items():

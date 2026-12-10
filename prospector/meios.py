@@ -290,7 +290,8 @@ def selos(soup) -> tuple[list[tuple[str, str, int]], bool]:
     return out, direto
 
 
-TRAY_FORMAS_URL = re.compile(r'data-url="(/mvc/store/product/payment_options\?[^"]+)"')
+# a aba "Formas de pagamento" do produto: data-url (tema padrão) ou data-tab-url (temas novos)
+TRAY_FORMAS_URL = re.compile(r'data-(?:tab-)?url="(/mvc/store/product/payment_options\?[^"]+)"')
 
 
 def tray_formas(soup) -> tuple[list[tuple[str, str, int]], bool, dict[str, tuple[int, int]]]:
