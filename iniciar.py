@@ -269,10 +269,17 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str):
     res = NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=120,
                    ao_resultado=mostra, logar=True) or parciais
     if not res:
+        print("\n  Você fechou a janela antes de confirmar alguma loja: nada mudou, a planilha continua igual.")
         return
     scraper.write_outputs(res, str(saida), ("json",))
     confirmados = sum(1 for r in res if "(confirmado)" in r.gateways)
-    print(f"\n  {confirmados} de {len(res)} lojas confirmadas depois do login.")
+    if len(res) < len(sites):  # você fechou a janela no meio
+        print(f"\n  Janela fechada. SALVEI o progresso: {len(res)} de {len(sites)} lojas lidas "
+              f"({confirmados} confirmadas). Vou atualizar a planilha com elas agora.")
+        print(f"  As {len(sites) - len(res)} que faltaram continuam como \"selo\" — é só rodar de novo depois "
+              "(as que você já logou não pedem login outra vez).")
+    else:
+        print(f"\n  {confirmados} de {len(res)} lojas confirmadas depois do login. Atualizando a planilha…")
     # a releitura logada vale mais: entra por último na recompilação (o compilar deixa o arquivo mais à direita vencer)
     return str(saida) + ".json"
 
