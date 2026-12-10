@@ -4,9 +4,9 @@ Fontes:
   crux     — (RECOMENDADA) CrUX Top Lists: até 1 milhão de sites mais acessados por usuários do Chrome
              em um país (padrão: Brasil). Junta os 2 meses mais recentes e devolve, nesta ordem:
                1º sites com o nicho no nome (ex.: gsuplementos.com.br);
-               2º lojas/distribuidoras em geral (loja, store, shop, distribuidora, atacado…) — o nicho
-                  delas é confirmado pelo conteúdo do site na varredura;
-               3º (só com --amplo) todos os demais sites.
+               2º lojas/distribuidoras em geral (loja, store, shop, distribuidora, atacado… no nome, não só
+                  no final .shop/.store) — o nicho delas é confirmado pelo conteúdo do site na varredura;
+               3º (só com --amplo) todos os demais sites (primeiro os .shop/.store).
              Grátis, sem chave, inclui lojas pequenas. Fonte: github.com/zakird/crux-top-lists
   tranco   — lista pública Tranco (top 1M de domínios), filtrada por sufixo (.com.br) e,
              opcionalmente, por palavras do nicho no próprio domínio. Grátis, sem chave.
@@ -209,9 +209,13 @@ def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list
     return out
 
 
+# Falhas que não mudam de uma semana para outra: o endereço não existe, não tem página inicial ou não permite robôs
+SEM_VOLTA = ("fora_do_ar", "http_404", "http_410", "bloqueado_robots")
+
+
 def ja_lidos(alvo: str | None = None, pasta: Path | None = None, dias: int = 180) -> set[str]:
-    """Sites lidos sem problema nas varreduras dos últimos `dias` dias que não interessam de novo: com um
-    gateway-alvo, os que não usam esse gateway; sem alvo, os que não são loja virtual. O assistente deixa
+    """Sites das varreduras dos últimos `dias` dias que não interessam de novo: lidos sem o gateway-alvo
+    (sem alvo: lidos e que não são loja virtual), fora do ar ou que não permitem robôs. O assistente deixa
     esses sites para o fim da fila, para o tempo da varredura ir para sites ainda não lidos.
     Um site com uma leitura que interessa (em qualquer arquivo) não entra."""
     pasta = pasta or CACHE.parent / "resultados"
@@ -220,9 +224,14 @@ def ja_lidos(alvo: str | None = None, pasta: Path | None = None, dias: int = 180
     # as planilhas não dizem se o site é loja: sem alvo, só os .json/.csv contam
     for r in _anteriores(pasta, ("Todos",) if alvo else (), dias):
         h = host(r.get("site"))
-        if not h or r.get("status") != "ok":
+        status = str(r.get("status") or "")
+        if not h:
             continue
-        if usa(r) if alvo else r.get("loja_virtual") != "nao":
+        if status in SEM_VOLTA:
+            fora.add(h)
+        elif status != "ok":
+            continue
+        elif usa(r) if alvo else r.get("loja_virtual") != "nao":
             dentro.add(h)
         else:
             fora.add(h)
@@ -235,7 +244,7 @@ def crux_camadas(pais: str = "br", mes: str | None = None, nicho: NichoMatcher |
 
     0) nicho no nome do domínio;
     1) nome de loja/distribuidora (loja, store, shop, distribuidora, atacado…) — nicho conferido no conteúdo;
-    2) todos os demais (só com amplo=True).
+    2) todos os demais (só com amplo=True), primeiro os .shop/.store sem palavra de loja no nome.
     """
     import datetime
     import gzip
@@ -271,11 +280,13 @@ def crux_camadas(pais: str = "br", mes: str | None = None, nicho: NichoMatcher |
     for base, v in rank.items():
         if nicho and nicho.match_domain(base):
             camadas[0].append((v, base))
-        elif LOJA_NOME.search(base):
+        elif LOJA_NOME.search(base.split(".")[0]):  # a palavra no nome, não no final (.shop, .store)
             camadas[1].append((v, base))
         elif amplo:
-            camadas[2].append((v, base))
-    return tuple([b for _, b in sorted(c)] for c in camadas)  # type: ignore[return-value]
+            # .shop/.store sem loja no nome: muitos são apostas, páginas paradas ou estão fora do ar (numa
+            # amostra, só 6% tinham gateway, contra 38% dos nomes com loja/store/shop). Vêm antes dos demais.
+            camadas[2].append((0 if LOJA_NOME.search(base) else 1, v, base))
+    return tuple([x[-1] for x in sorted(c)] for c in camadas)  # type: ignore[return-value]
 
 
 def crux(pais: str, mes: str | None, nicho: NichoMatcher | None, limite: int | None,

@@ -9,3 +9,13 @@ for _aviso in ("XMLParsedAsHTMLWarning", "MarkupResemblesLocatorWarning"):
         warnings.filterwarnings("ignore", category=getattr(__import__("bs4"), _aviso))
     except (ImportError, AttributeError):  # BeautifulSoup antigo, sem esse aviso
         pass
+
+# Certificados de segurança: usa os do sistema (no Windows, os mesmos do Edge/Chrome). Assim abrem os sites com
+# a cadeia de certificados incompleta (o Windows completa sozinho) e os que passam por antivírus que inspeciona
+# https. Sem o pacote truststore (Python antigo), fica a lista de certificados do próprio Python.
+try:
+    import truststore
+
+    truststore.inject_into_ssl()
+except Exception:
+    pass

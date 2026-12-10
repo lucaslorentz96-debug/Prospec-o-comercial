@@ -4,6 +4,7 @@ Como funciona:
   - usa o navegador já instalado (Microsoft Edge ou Google Chrome) por meio do Playwright;
   - perfil próprio em dados/navegador (não usa o seu Edge/Chrome do dia a dia, nem senhas ou histórico);
   - abre cada site como uma pessoa: página inicial, 1 página de pagamento e 1 de produto, com pausas;
+  - lê 4 sites ao mesmo tempo, cada um numa aba da mesma janela (--abas muda o número);
   - a análise é a mesma do robô (gateway por meio de pagamento, plataforma, contatos, produto);
   - NÃO disfarça nada: o navegador se apresenta como controlado por automação, sem "user agent" falso, sem
     resolver CAPTCHA sozinho e sem serviços de quebra de CAPTCHA;
@@ -20,11 +21,16 @@ Uso (normalmente o assistente faz isso sozinho):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
+import concurrent.futures
 import importlib
 import json
+import queue
+import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.robotparser
 from pathlib import Path
@@ -38,8 +44,9 @@ from .nichos import NichoMatcher
 from .produto import Produto
 
 PERFIL = Path(__file__).resolve().parent.parent / "dados" / "navegador"
-BLOQUEIOS = ("bloqueado_antibot", "http_403", "http_429", "http_503", "erro: ReadTimeout", "erro: ConnectTimeout")
+BLOQUEIOS = SC.PARA_O_NAVEGADOR  # o que o navegador relê de uma varredura anterior
 ESPERA_AUTOMATICA = 15  # segundos para a verificação do próprio site terminar sozinha
+ABAS = 4  # sites abertos ao mesmo tempo, um em cada aba
 
 
 class SemNavegador(RuntimeError):
@@ -121,12 +128,13 @@ def _enter_apertado() -> bool:
 
 
 class Navegador:
-    """Uma janela do Edge/Chrome com perfil próprio; abre uma página por vez."""
+    """Uma janela do Edge/Chrome com perfil próprio. Cada site é lido numa aba (Aba) e várias abas trabalham
+    ao mesmo tempo. O Playwright roda num fio (thread) só dele; as abas são usadas pelos fios da varredura."""
 
     def __init__(self, visivel: bool = True, espera_humano: int = 90, canal: str | None = None,
                  executavel: str | None = None, aviso=None):
         try:
-            from playwright.sync_api import Error, TimeoutError, sync_playwright
+            from playwright.async_api import Error, TimeoutError, async_playwright
         except ImportError as e:
             raise SemNavegador("componente Playwright não instalado (pip install playwright)") from e
         self._Erro, self._Tempo = Error, TimeoutError
@@ -135,11 +143,46 @@ class Navegador:
         self.recusados: set[str] = set()  # sites cuja verificação não foi resolvida (não pergunta de novo)
         self.humano: set[str] = set()  # sites liberados com a sua ajuda
         self.sem_resposta = 0  # pedidos seguidos sem resposta: depois de 2, para de pedir (você saiu de perto)
-        self._pw = sync_playwright().start()
+        self.fechado = False  # a janela foi fechada (por você ou no fim)
+        self._parado = False
+        self._loop = asyncio.new_event_loop()
+        self._fio = threading.Thread(target=self._loop.run_forever, name="navegador", daemon=True)
+        self._fio.start()
+        try:
+            self._rodar(self._abre(async_playwright, canal, executavel), 180)
+        except BaseException:
+            self._para()
+            raise
+
+    # ------------------------------------------------------------------ fio do navegador
+
+    def _rodar(self, tarefa, tempo: float | None = None):
+        """Roda uma tarefa no fio do navegador e devolve o resultado (ou a exceção dela)."""
+        if self._parado:
+            tarefa.close()
+            raise SemNavegador("o navegador foi fechado")
+        fut = asyncio.run_coroutine_threadsafe(tarefa, self._loop)
+        limite = None if tempo is None else time.monotonic() + tempo
+        while True:
+            try:
+                return fut.result(timeout=1)
+            except concurrent.futures.TimeoutError:
+                if fut.done():  # a própria tarefa terminou com TimeoutError
+                    raise
+                if self._parado:
+                    fut.cancel()
+                    raise SemNavegador("o navegador foi fechado") from None
+                if limite is not None and time.monotonic() > limite:
+                    fut.cancel()
+                    raise requests.ReadTimeout("o navegador não respondeu") from None
+
+    async def _abre(self, async_playwright, canal, executavel):
+        self._vez_humano = asyncio.Lock()  # um pedido de clique por vez
+        self._pw = await async_playwright().start()
         erros = []
         canais = [canal] if canal else ([None] if executavel else ["msedge", "chrome", None])
         for c in canais:
-            kw = dict(headless=not visivel, locale="pt-BR", viewport={"width": 1280, "height": 860})
+            kw = dict(headless=not self.visivel, locale="pt-BR", viewport={"width": 1280, "height": 860})
             if executavel:
                 kw["executable_path"] = executavel
             elif c:
@@ -147,20 +190,58 @@ class Navegador:
             try:
                 pasta = PERFIL / (c or "chromium")
                 pasta.mkdir(parents=True, exist_ok=True)
-                self.ctx = self._pw.chromium.launch_persistent_context(str(pasta), **kw)
+                self.ctx = await self._pw.chromium.launch_persistent_context(str(pasta), **kw)
                 self.canal = {"msedge": "Microsoft Edge", "chrome": "Google Chrome"}.get(c or "", "Chromium")
                 break
             except Exception as e:  # navegador ausente: tenta o próximo
                 erros.append(f"{c or 'chromium'}: {str(e).strip().splitlines()[0][:150]}")
         else:
-            self._pw.stop()
+            await self._pw.stop()
             raise SemNavegador("nenhum navegador abriu (" + "; ".join(erros) + ")")
         self.ctx.set_default_timeout(30_000)
-        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
-        self.reqs: list[str] = []
-        self.page.on("request", self._anota)
+        self.ctx.on("close", lambda *_: setattr(self, "fechado", True))
+        self._sobra = list(self.ctx.pages)  # a aba que o navegador abre sozinho vira a primeira aba
 
-    # ------------------------------------------------------------------ básico
+    def nova_aba(self) -> "Aba":
+        aba = Aba(self, self._rodar(self._nova_pagina(), 60))
+        self._rodar(aba._liga(), 30)
+        return aba
+
+    async def _nova_pagina(self):
+        return self._sobra.pop() if self._sobra else await self.ctx.new_page()
+
+    def fechar(self):
+        if self._parado:
+            return
+        try:  # fecha a janela primeiro: o que as abas estavam fazendo termina com erro, na hora
+            asyncio.run_coroutine_threadsafe(self._fecha(), self._loop).result(30)
+        except Exception:
+            pass
+        self._para()
+
+    async def _fecha(self):
+        self.fechado = True
+        for f in (self.ctx.close, self._pw.stop):
+            try:
+                await f()
+            except Exception:
+                pass
+
+    def _para(self):
+        self._parado = True
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._fio.join(10)
+
+
+class Aba:
+    """Uma aba do navegador; um fio da varredura por vez lê um site nela."""
+
+    def __init__(self, nav: Navegador, page):
+        self.nav, self.page = nav, page
+        self.reqs: list[str] = []
+
+    async def _liga(self):
+        self.page.on("request", self._anota)
 
     def _anota(self, req):
         try:
@@ -169,125 +250,147 @@ class Navegador:
         except Exception:
             pass
 
-    def fechar(self):
-        for f in (self.ctx.close, self._pw.stop):
-            try:
-                f()
-            except Exception:
-                pass
+    # ------------------------------------------------------------------ chamadas dos fios da varredura
 
-    def _assenta(self, ms: int = 4000):
-        try:
-            self.page.wait_for_load_state("networkidle", timeout=ms)
-        except Exception:
-            pass
-
-    def _html(self) -> str:
-        for _ in range(3):
-            try:
-                return self.page.content()
-            except Exception:  # página ainda navegando
-                self.page.wait_for_timeout(700)
-        return ""
-
-    def _ir(self, url: str, tempo: int):
-        try:
-            return self.page.goto(url, wait_until="domcontentloaded", timeout=tempo * 1000)
-        except self._Tempo:
-            return None
-        except self._Erro as e:
-            msg = str(e)
-            if "ERR_ABORTED" in msg or "Download is starting" in msg:
-                return None
-            raise requests.ConnectionError(msg.splitlines()[0][:200]) from None
-
-    # ------------------------------------------------------------------ verificação "não sou robô"
-
-    def _passou(self) -> bool:
-        return not S.tela_de_verificacao(self._html())
-
-    def _espera_verificacao(self, host: str) -> bool:
-        """Espera a verificação do próprio site; se precisar de clique, pede a você. True = liberou."""
-        if host in self.recusados:
-            return False
-        fim = time.monotonic() + ESPERA_AUTOMATICA
-        while time.monotonic() < fim:
-            self.page.wait_for_timeout(1000)
-            if self._passou():
-                self._assenta()
-                return True
-        if not self.visivel or self.espera_humano <= 0 or self.sem_resposta >= 2:
-            self.recusados.add(host)
-            return False
-        try:
-            self.page.bring_to_front()
-        except Exception:
-            pass
-        self.aviso(f"\a\n  >> {host} pediu a verificação \"não sou robô\". Clique na caixa da janela do navegador "
-                   f"(espero até {self.espera_humano} s; Enter aqui = pular este site).")
-        fim = time.monotonic() + self.espera_humano
-        pulou = False
-        while time.monotonic() < fim:
-            self.page.wait_for_timeout(1000)
-            if _enter_apertado():
-                pulou = True
-                break
-            if self._passou():
-                self._assenta()
-                self.humano.add(host)
-                self.sem_resposta = 0
-                self.aviso("     liberado, continuando…")
-                return True
-        self.recusados.add(host)
-        self.sem_resposta = 0 if pulou else self.sem_resposta + 1
-        self.aviso("     pulado (fica em \"Verificar manualmente\").")
-        if self.sem_resposta >= 2:
-            self.aviso("     Sem resposta duas vezes: os próximos sites que pedirem verificação serão pulados.")
-        return False
-
-    # ------------------------------------------------------------------ leitura
+    def fechada(self) -> bool:
+        return self.nav.fechado or self.page.is_closed()
 
     def abrir(self, url: str, tempo: int = 35) -> Resposta:
         """Abre a página e devolve o HTML depois do JavaScript, com os endereços que a página carregou."""
+        return self.nav._rodar(self._abrir(url, tempo))
+
+    def buscar(self, url: str, limite: int = 6_000_000) -> Resposta:
+        """Arquivo (JSON, XML, robots.txt) pelo próprio navegador: fetch na página do mesmo site."""
+        return self.nav._rodar(self._buscar(url, limite))
+
+    def limpar(self):
+        try:
+            self.nav._rodar(self.page.goto("about:blank"), 15)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ no fio do navegador
+
+    async def _assenta(self, ms: int = 4000):
+        try:
+            await self.page.wait_for_load_state("networkidle", timeout=ms)
+        except Exception:
+            pass
+
+    async def _html(self) -> str:
+        for _ in range(3):
+            try:
+                return await self.page.content()
+            except Exception:  # página ainda navegando
+                if self.page.is_closed():
+                    raise requests.ConnectionError("a aba do navegador foi fechada") from None
+                await asyncio.sleep(0.7)
+        return ""
+
+    async def _ir(self, url: str, tempo: int):
+        try:
+            return await self.page.goto(url, wait_until="domcontentloaded", timeout=tempo * 1000)
+        except self.nav._Tempo:
+            return None
+        except self.nav._Erro as e:
+            msg = str(e).splitlines()[0][:200]
+            if "ERR_ABORTED" in msg or "Download is starting" in msg:
+                return None
+            if re.search(r"ERR_CERT|ERR_SSL", msg):
+                raise requests.exceptions.SSLError(msg) from None
+            if re.search(r"ERR_(?:CONNECTION_)?TIMED_OUT", msg):
+                raise requests.ConnectTimeout(msg) from None
+            raise requests.ConnectionError(msg) from None
+
+    async def _passou(self) -> bool:
+        return not S.tela_de_verificacao(await self._html())
+
+    async def _espera_verificacao(self, host: str) -> bool:
+        """Espera a verificação do próprio site; se precisar de clique, pede a você. True = liberou."""
+        nav = self.nav
+        if host in nav.recusados:
+            return False
+        fim = time.monotonic() + ESPERA_AUTOMATICA
+        while time.monotonic() < fim:
+            await asyncio.sleep(1)
+            if await self._passou():
+                await self._assenta()
+                return True
+        if not nav.visivel or nav.espera_humano <= 0 or nav.sem_resposta >= 2:
+            nav.recusados.add(host)
+            return False
+        async with nav._vez_humano:  # um pedido por vez; as outras abas seguem trabalhando
+            if await self._passou():  # liberou enquanto esperava a vez
+                await self._assenta()
+                return True
+            if nav.sem_resposta >= 2:
+                nav.recusados.add(host)
+                return False
+            try:
+                await self.page.bring_to_front()
+            except Exception:
+                pass
+            nav.aviso(f"\a\n  >> {host} pediu a verificação \"não sou robô\". Clique na caixa da janela do "
+                      f"navegador (espero até {nav.espera_humano} s; Enter aqui = pular este site).")
+            fim = time.monotonic() + nav.espera_humano
+            pulou = False
+            while time.monotonic() < fim:
+                await asyncio.sleep(1)
+                if _enter_apertado():
+                    pulou = True
+                    break
+                if await self._passou():
+                    await self._assenta()
+                    nav.humano.add(host)
+                    nav.sem_resposta = 0
+                    nav.aviso("     liberado, continuando…")
+                    return True
+            nav.recusados.add(host)
+            nav.sem_resposta = 0 if pulou else nav.sem_resposta + 1
+            nav.aviso("     pulado (fica em \"Verificar manualmente\").")
+            if nav.sem_resposta >= 2:
+                nav.aviso("     Sem resposta duas vezes: os próximos sites que pedirem verificação serão pulados.")
+            return False
+
+    async def _abrir(self, url: str, tempo: int) -> Resposta:
         self.reqs.clear()
-        resp = self._ir(url, tempo)
-        self._assenta()
+        resp = await self._ir(url, tempo)
+        await self._assenta()
         status = resp.status if resp is not None else 200
-        html = self._html()
+        html = await self._html()
         if resp is None and len(html) < 500:
-            raise requests.Timeout(f"a página não carregou em {tempo} s")
+            raise requests.ReadTimeout(f"a página não carregou em {tempo} s")
         if S.tela_de_verificacao(html):
-            if self._espera_verificacao(urlparse(url).netloc.lower()):
-                html, status = self._html(), 200
+            if await self._espera_verificacao(urlparse(url).netloc.lower()):
+                html, status = await self._html(), 200
         extra = ""
         if self.reqs:  # scripts e chamadas que a página fez (ex.: SDK do gateway carregado depois)
             extra = ("\n<script type=\"text/x-requisicoes-do-navegador\">\n"
                      + "\n".join(dict.fromkeys(self.reqs)) + "\n</script>")
         return Resposta(self.page.url or url, status, html + extra)
 
-    def buscar(self, url: str, limite: int = 6_000_000) -> Resposta:
-        """Arquivo (JSON, XML, robots.txt) pelo próprio navegador: fetch na página do mesmo site."""
+    async def _buscar(self, url: str, limite: int) -> Resposta:
         atual = urlparse(self.page.url or "")
         alvo = urlparse(url)
         if (atual.scheme, atual.netloc) != (alvo.scheme, alvo.netloc):
-            self.abrir(f"{alvo.scheme}://{alvo.netloc}/robots.txt")  # mesma origem, sem abrir outra página
+            await self._abrir(f"{alvo.scheme}://{alvo.netloc}/robots.txt", 35)  # mesma origem, sem outra página
         try:
-            st, tipo, b64, final = self.page.evaluate(_FETCH_JS, [url, limite])
-        except self._Erro:
+            st, tipo, b64, final = await self.page.evaluate(_FETCH_JS, [url, limite])
+        except self.nav._Erro:
             return Resposta(url, 0, b"", "")
         return Resposta(final or url, int(st or 0), base64.b64decode(b64 or ""), tipo or "")
 
 
 class NavegadorFetcher(SC.Fetcher):
-    """Fetcher do scraper que abre as páginas no navegador.
+    """Fetcher do scraper que abre as páginas numa aba do navegador.
 
     robots.txt, sitemaps e APIs tentam antes a leitura normal (mais rápida) e só passam pelo navegador
     quando o site recusa.
     """
 
-    def __init__(self, nav: Navegador, timeout: int = SC.TIMEOUT):
+    def __init__(self, aba: Aba, timeout: int = SC.TIMEOUT):
         super().__init__(timeout)
-        self.nav = nav
+        self.aba = aba
 
     @staticmethod
     def _recusou(r) -> bool:
@@ -305,8 +408,8 @@ class NavegadorFetcher(SC.Fetcher):
                 if r.status_code == 200 and "html" not in r.headers.get("content-type", ""):
                     texto = r.text
             except requests.RequestException:
-                self.nav.abrir(base + "/robots.txt")  # passa pela verificação do site, se houver
-                r = self.nav.buscar(base + "/robots.txt", 500_000)
+                self.aba.abrir(base + "/robots.txt")  # passa pela verificação do site, se houver
+                r = self.aba.buscar(base + "/robots.txt", 500_000)
                 if r.status_code == 200 and "html" not in r.headers.get("content-type", ""):
                     texto = r.text
             if texto is None:
@@ -321,7 +424,7 @@ class NavegadorFetcher(SC.Fetcher):
     def get_pagina(self, url: str, max_bytes: int = SC.MAX_BYTES):
         if not self.allowed(url):
             raise PermissionError("robots.txt")
-        return self.nav.abrir(url)
+        return self.aba.abrir(url)
 
     def get(self, url: str, max_bytes: int = SC.MAX_BYTES):
         if not self.allowed(url):
@@ -332,55 +435,90 @@ class NavegadorFetcher(SC.Fetcher):
                 return r
         except requests.RequestException:
             pass
-        return self.nav.buscar(url, max_bytes)
+        return self.aba.buscar(url, max_bytes)
 
 
 def _observacao(nav: Navegador, r: SC.Result) -> str:
     host = urlparse(r.url_final or r.site).netloc.lower()
     if r.status == "bloqueado_antibot":
         return "aberto no navegador: o site pediu verificação \"não sou robô\" e ela não foi concluída"
+    if r.status == "fora_do_ar":
+        return "aberto no navegador: o site está fora do ar"
     if r.status.startswith(("http_", "erro")):
         return "aberto no navegador: o site recusou também"
     return "lido pelo navegador" + (" (depois da sua verificação)" if host in nav.humano else "")
 
 
+FECHADO = "erro: navegador fechado"
+
+
 def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = None, produto: Produto | None = None,
           produto_quando: str = "alvo", visivel: bool = True, espera_humano: int = 90, so_lojas: bool = True,
-          ao_resultado=None, aviso=None, canal: str | None = None, executavel: str | None = None) -> list[SC.Result]:
-    """Abre os sites no navegador (um por vez) e devolve os resultados no mesmo formato do scraper."""
+          ao_resultado=None, aviso=None, canal: str | None = None, executavel: str | None = None,
+          abas: int = ABAS) -> list[SC.Result]:
+    """Abre os sites no navegador, `abas` ao mesmo tempo (uma aba para cada), e devolve os resultados no
+    mesmo formato do scraper. Se a janela for fechada, para e devolve o que já leu."""
+    falar = aviso or (lambda m: print(m, file=sys.stderr, flush=True))
+    if not sites:
+        return []
     nav = Navegador(visivel=visivel, espera_humano=espera_humano, canal=canal, executavel=executavel, aviso=aviso)
-    (aviso or (lambda m: print(m, file=sys.stderr, flush=True)))(
-        f"  Navegador aberto: {nav.canal}{'' if visivel else ' (oculto)'}. Não feche a janela dele.")
+    abas = max(1, min(abas, len(sites)))
+    falar(f"  Navegador aberto: {nav.canal}{'' if visivel else ' (oculto)'}, {abas} "
+          f"{'abas' if abas > 1 else 'aba'} ao mesmo tempo. Não feche a janela dele.")
     antes = SC.MAX_EXTRA_PAGES
     SC.MAX_EXTRA_PAGES = 1  # no navegador: início + 1 página de pagamento + 1 de produto
+    livres: queue.Queue = queue.Queue()
     out: list[SC.Result] = []
-    try:
-        for i, s in enumerate(sites, 1):
-            if nav.page.is_closed():  # você fechou a aba/janela: tenta abrir outra; se não der, para
-                try:
-                    nav.page = nav.ctx.new_page()
-                    nav.page.on("request", nav._anota)
-                except Exception:
-                    (aviso or print)("  A janela do navegador foi fechada: parando o modo navegador.")
-                    break
-            f = NavegadorFetcher(nav)
+
+    def um(site: str) -> SC.Result:
+        aba = livres.get()
+        try:
+            if nav.fechado:
+                return SC.Result(site=SC.normalize(site), status=FECHADO, alvo=alvo)
+            if aba.fechada():  # você fechou só esta aba: abre outra
+                aba = nav.nova_aba()
+            f = NavegadorFetcher(aba)
             try:
-                r = SC._scan_site(f, s, alvo, so_lojas, nicho, produto, produto_quando)
+                r = SC._scan_site(f, site, alvo, so_lojas, nicho, produto, produto_quando)
+            except SemNavegador:
+                return SC.Result(site=SC.normalize(site), status=FECHADO, alvo=alvo)
             except Exception as e:  # nunca para por causa de um site
-                r = SC.Result(site=SC.normalize(s), status=f"erro: {type(e).__name__}", alvo=alvo)
+                r = SC.Result(site=SC.normalize(site), status=f"erro: {type(e).__name__}", alvo=alvo)
             finally:
                 f.close()
+            if nav.fechado:
+                return SC.Result(site=SC.normalize(site), status=FECHADO, alvo=alvo)
             r.observacao = _observacao(nav, r)
+            aba.limpar()
+            return r
+        except SemNavegador:
+            return SC.Result(site=SC.normalize(site), status=FECHADO, alvo=alvo)
+        finally:
+            livres.put(aba)
+
+    ex = None
+    try:
+        for _ in range(abas):
+            livres.put(nav.nova_aba())
+        ex = concurrent.futures.ThreadPoolExecutor(abas, thread_name_prefix="aba")
+        futs = [ex.submit(um, s) for s in sites]
+        for i, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+            r = fut.result()
+            if r.status == FECHADO:  # não troca a leitura do robô por "navegador fechado"
+                if nav.fechado:
+                    falar("\n  A janela do navegador foi fechada: parando o modo navegador.")
+                    break
+                continue
             out.append(r)
             if ao_resultado:
                 ao_resultado(i, len(sites), r)
-            try:
-                nav.page.goto("about:blank")
-            except Exception:
-                pass
     finally:
+        if ex is not None:
+            ex.shutdown(wait=False, cancel_futures=True)
         SC.MAX_EXTRA_PAGES = antes
         nav.fechar()
+        if ex is not None:
+            ex.shutdown(wait=True)
     return out
 
 
@@ -423,6 +561,7 @@ def main(argv=None):
     ap.add_argument("--oculto", action="store_true", help="sem janela (sites que pedirem clique são pulados)")
     ap.add_argument("--espera", type=int, default=90, help="segundos esperando você clicar na verificação")
     ap.add_argument("--limite", type=int, help="no máximo N sites")
+    ap.add_argument("--abas", type=int, default=ABAS, help=f"sites abertos ao mesmo tempo (padrão {ABAS})")
     ap.add_argument("--canal", choices=("msedge", "chrome"), help="navegador (padrão: Edge, senão Chrome)")
     ap.add_argument("--executavel", help="caminho de outro navegador Chromium")
     ap.add_argument("--formatos", default="csv,xlsx,json")
@@ -453,7 +592,7 @@ def main(argv=None):
         print(f"  [{i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
 
     res = reler(sites, a.alvo, nicho, produto, quando, visivel=not a.oculto, espera_humano=a.espera,
-                ao_resultado=mostra, canal=a.canal, executavel=a.executavel)
+                ao_resultado=mostra, canal=a.canal, executavel=a.executavel, abas=a.abas)
     SC.write_outputs(res, a.saida, tuple(x for x in a.formatos.split(",") if x))
     ok = sum(r.status == "ok" for r in res)
     print(f"\nLidos pelo navegador: {ok} de {len(res)}. Arquivos: {a.saida}.*", file=sys.stderr)

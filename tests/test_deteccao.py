@@ -2,6 +2,7 @@
 import sys
 
 import pytest
+import requests
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -291,19 +292,6 @@ def test_produto_no_mapa_do_site_com_indice_e_gzip():
     assert res.vende_produto == "nao"
 
 
-if __name__ == "__main__":
-    falhas = 0
-    for nome, fn in list(globals().items()):
-        if nome.startswith("test_"):
-            try:
-                fn()
-                print(f"ok    {nome}")
-            except AssertionError as e:
-                falhas += 1
-                print(f"FALHA {nome} {e}")
-    sys.exit(1 if falhas else 0)
-
-
 def test_releitura_substitui_leitura_bloqueada_com_outro_destino(tmp_path):
     from prospector import compilar
     antiga = [{"site": "https://azloja.com.br/", "status": "bloqueado_antibot", "gateways": "Nuvem Pago (confirmado)",
@@ -463,3 +451,156 @@ def test_sites_ja_lidos_sem_o_gateway_ficam_no_fim(tmp_path):
     listas = iniciar._lidos_no_fim([["a.com.br", "x.com.br"], ["d.com.br", "y.com.br", "f.com.br"]],
                                    discover.ja_lidos("Rede", tmp_path))
     assert listas == [["x.com.br"], ["y.com.br"], ["a.com.br", "d.com.br", "f.com.br"]]
+
+
+# ---------- sites que falham: motivo, endereço sem https, fora do ar, .shop/.store ----------
+
+class _SessaoSemRede:
+    def get(self, *a, **k):
+        raise requests.ConnectionError("sem rede no teste")
+
+
+class _RespPagina:
+    def __init__(self, url, corpo="", status=200, tipo="text/html; charset=utf-8"):
+        self.url, self.status_code, self.content = url, status, corpo.encode()
+        self.headers = {"content-type": tipo}
+
+
+class _FetcherPaginas:
+    """get_pagina: devolve a resposta ou levanta a exceção cadastrada para o endereço."""
+
+    def __init__(self, respostas):
+        self.respostas, self.robots, self.s, self.pedidos = respostas, {}, _SessaoSemRede(), []
+
+    def get_pagina(self, url, max_bytes=0):
+        self.pedidos.append(url)
+        r = self.respostas.get(url, requests.ConnectionError("Failed to resolve 'x' ([Errno 11001] getaddrinfo failed)"))
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    get = get_pagina
+
+
+def test_motivo_de_cada_falha():
+    from prospector.scraper import status_do_erro
+
+    assert status_do_erro(requests.ConnectionError(
+        "HTTPSConnectionPool(host='x.com.br'): Max retries (Caused by NameResolutionError(\"Failed to resolve "
+        "'x.com.br' ([Errno -2] Name or service not known)\"))")) == "fora_do_ar"
+    assert status_do_erro(requests.ConnectionError("[WinError 10061] Nenhuma conexão pôde ser feita")) == "fora_do_ar"
+    assert status_do_erro(requests.ConnectionError("Page.goto: net::ERR_NAME_NOT_RESOLVED at https://x/")) == "fora_do_ar"
+    assert status_do_erro(requests.ConnectionError("Connection aborted. Connection reset by peer")) == "erro: ConnectionError"
+    assert status_do_erro(requests.exceptions.SSLError("certificate verify failed")) == "erro: SSLError"
+    assert status_do_erro(requests.ConnectTimeout("connect timeout")) == "erro: ConnectTimeout"
+    assert status_do_erro(requests.ReadTimeout("read timeout")) == "erro: ReadTimeout"
+
+
+def test_cloudflare_sem_servidor_e_endereco_que_nao_existe_ficam_fora_do_ar():
+    from prospector.scraper import _scan_site
+
+    f = _FetcherPaginas({"https://premiozone.shop/": _RespPagina("https://premiozone.shop/", "error code: 523", 523)})
+    r = _scan_site(f, "premiozone.shop", "Rede", True, None)
+    assert r.status == "fora_do_ar" and "523" in r.observacao
+    r = _scan_site(_FetcherPaginas({}), "naoexiste.com.br", "Rede", True, None)
+    assert r.status == "fora_do_ar"
+    # domínio apontado para a Cloudflare sem site: certificado inválido no https e "error code: 1001" sem https
+    erro = requests.exceptions.SSLError("certificate verify failed: Hostname mismatch")
+    f = _FetcherPaginas({"https://lojay.com.br/": erro, "https://www.lojay.com.br/": erro,
+                         "http://lojay.com.br/": _RespPagina("http://lojay.com.br/", "error code: 1001", 409)})
+    r = _scan_site(f, "lojay.com.br", "Rede", True, None)
+    assert r.status == "fora_do_ar" and "409" in r.observacao
+    # um 409 que não é da Cloudflare continua sendo só um erro 409
+    f = _FetcherPaginas({"https://lojaz.com.br/": _RespPagina("https://lojaz.com.br/", "Conflict", 409)})
+    assert _scan_site(f, "lojaz.com.br", "Rede", True, None).status == "http_409"
+
+
+def test_certificado_com_problema_tenta_o_endereco_sem_https():
+    from prospector.scraper import _scan_site
+
+    erro = requests.exceptions.SSLError("certificate verify failed: unable to get local issuer certificate")
+    pagina = ('<html><head><title>Loja X</title></head><body><a href="/carrinho">carrinho</a> R$ 10,00 R$ 20,00 '
+              'R$ 30,00 R$ 40,00 R$ 50,00</body></html>')
+    f = _FetcherPaginas({"https://lojax.com.br/": erro, "https://www.lojax.com.br/": erro,
+                         "http://lojax.com.br/": _RespPagina("http://lojax.com.br/", pagina)})
+    r = _scan_site(f, "lojax.com.br", "Rede", True, None)
+    assert r.status == "ok" and "sem https" in r.observacao and r.url_final == "http://lojax.com.br/"
+    # sem https também falha: o motivo continua sendo o certificado
+    f = _FetcherPaginas({"https://lojax.com.br/": erro, "https://www.lojax.com.br/": erro})
+    assert _scan_site(f, "lojax.com.br", "Rede", True, None).status == "erro: SSLError"
+
+
+def test_servidor_que_nao_aceita_conexao_nao_espera_duas_vezes():
+    from prospector import scraper as SC
+
+    pedidos = []
+
+    def falso(url, max_bytes=0):
+        pedidos.append(url)
+        raise requests.ConnectTimeout("connect timeout")
+
+    f = SC.Fetcher(1)
+    f._raw_get = falso
+    with pytest.raises(requests.ConnectTimeout):
+        f.get_pagina("https://lenta.com.br/")
+    with pytest.raises(requests.ConnectTimeout):
+        f.get_pagina("https://lenta.com.br/pagamento")
+    assert pedidos == ["https://lenta.com.br/robots.txt"]  # só a 1ª espera; a página nem é pedida
+
+
+def test_resumo_das_falhas_na_tela():
+    from prospector.scraper import resumo_falhas
+
+    rs = [Result(site=f"https://{i}.com.br/", status=st) for i, st in enumerate(
+        ["ok", "ok", "http_403", "bloqueado_antibot", "fora_do_ar", "http_523", "erro: ReadTimeout",
+         "erro: SSLError", "bloqueado_robots", "erro: ChunkedEncodingError"])]
+    linhas = resumo_falhas(rs)
+    assert linhas[0].strip() == "Não lidos: 8 de 10 sites"
+    assert linhas[1].split()[0] == "2" and "recusaram o robô" in linhas[1]
+    assert linhas[2].split()[0] == "1" and "fora do ar" in linhas[2]
+    assert any("servidor" in l and l.split()[0] == "1" for l in linhas)  # 523 sem ser do Cloudflare
+    assert linhas[-1].split()[0] == "1" and "outros" in linhas[-1]
+    assert resumo_falhas(rs[:2]) == []
+
+
+def test_shop_e_store_so_no_final_do_endereco_nao_contam_como_loja(monkeypatch):
+    import gzip
+
+    from prospector import discover
+
+    csv = ("origin,rank\nhttps://www.lojaxyz.com.br,1000\nhttps://premiozone.shop,1000\n"
+           "https://minhaloja.shop,5000\nhttps://blogdojoao.com.br,1000\nhttps://kitsupremo.store,10000\n")
+    monkeypatch.setattr(discover, "_baixar_crux", lambda pais, mes: gzip.compress(csv.encode()))
+    c0, c1, c2 = discover.crux_camadas("br", "202611", None, amplo=True)
+    assert c1 == ["lojaxyz.com.br", "minhaloja.shop"]
+    assert c2 == ["premiozone.shop", "kitsupremo.store", "blogdojoao.com.br"]  # .shop/.store antes dos demais
+
+
+def test_fora_do_ar_e_robots_de_varreduras_anteriores_ficam_no_fim(tmp_path):
+    import json
+
+    from prospector import discover
+
+    (tmp_path / "v").mkdir()
+    (tmp_path / "v" / "varredura.json").write_text(json.dumps([
+        {"site": "https://a.com.br/", "status": "fora_do_ar"},
+        {"site": "https://b.com.br/", "status": "bloqueado_robots"},
+        {"site": "https://c.com.br/", "status": "http_403"},
+        {"site": "https://d.com.br/", "status": "fora_do_ar"},
+        {"site": "https://d.com.br/", "status": "ok", "gateways": "Rede (confirmado)", "loja_virtual": "sim"},
+    ]), encoding="utf-8")
+    assert discover.ja_lidos("Rede", tmp_path) == {"a.com.br", "b.com.br"}
+    assert discover.ja_lidos(None, tmp_path) == {"a.com.br", "b.com.br"}
+
+
+if __name__ == "__main__":
+    falhas = 0
+    for nome, fn in list(globals().items()):
+        if nome.startswith("test_"):
+            try:
+                fn()
+                print(f"ok    {nome}")
+            except AssertionError as e:
+                falhas += 1
+                print(f"FALHA {nome} {e}")
+    sys.exit(1 if falhas else 0)

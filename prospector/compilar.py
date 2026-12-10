@@ -238,7 +238,8 @@ def _legenda_comum(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple
         ("plataforma", "Sistema da loja (WooCommerce, Tray, Wbuy, Nuvemshop…), pelo código do site ou pelo DNS."),
         ("status",
          "ok = site lido. bloqueado_antibot = o site exige verificação \"não sou robô\" (o programa não contorna). "
-         "http_403 / erro = o site recusou a conexão ou está fora do ar."),
+         "http_403 = o site recusou o robô. fora_do_ar = o endereço não existe ou o servidor não responde. "
+         "bloqueado_robots = o site não permite robôs (robots.txt). erro = falha de conexão ou de certificado."),
         ("observacao",
          "Como o site foi lido: \"lido na 2ª tentativa\" (mais devagar), \"lido pelo navegador\" (aberto no Edge/"
          "Chrome), \"depois da sua verificação\" (você clicou no \"não sou robô\"), ou por que não foi lido."),

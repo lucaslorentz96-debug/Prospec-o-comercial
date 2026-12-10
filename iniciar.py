@@ -177,8 +177,8 @@ def reabrir_bloqueados():
     alvo = escolher_gateway()
     txt = perguntar("\nProduto para conferir (ex.: monitor). Só Enter = nenhum")
     produto = Produto(txt) if txt.strip() else None
-    limite = perguntar(f"Quantos dos {n} sites abrir? (~{_tempo(n, 6)} se nenhum pedir verificação)", str(n))
-    print("\nUma janela do navegador vai abrir e visitar os sites sozinha.")
+    limite = perguntar(f"Quantos dos {n} sites abrir? (~{_tempo(n, 15)} se nenhum pedir verificação)", str(n))
+    print("\nUma janela do navegador vai abrir e visitar os sites sozinha, 4 de cada vez (um em cada aba).")
     print("Se algum pedir \"Confirme que é humano\", clique na caixa dentro da janela.")
     print("Para pular um site, aperte Enter aqui. Não feche a janela do navegador.\n")
     if not NV.instalar():
@@ -286,7 +286,8 @@ def main():
             print(f"  {len(c2):>7} outros sites (a maioria não é loja e é descartada rápido)")
         if fim:
             motivo = "não são loja" if todos else f"não usam {alvo}"
-            print(f"  {len(fim):>7} sites que varreduras dos últimos 6 meses já leram e {motivo}: ficam para o fim")
+            print(f"  {len(fim):>7} sites que varreduras dos últimos 6 meses viram que {motivo}, estão fora do ar "
+                  "ou não permitem robôs: ficam para o fim")
         novos = len(sites) - len(fim) or len(sites)
         sugestao = min(novos, 20000) if amplo else novos
         if not sites:
@@ -304,7 +305,7 @@ def main():
     # 4) Sites que bloqueiam o robô
     print("\nAlguns sites recusam robôs. No fim da varredura o programa tenta de novo, mais devagar.")
     print("Os que ainda recusarem podem ser abertos no seu navegador (Edge ou Chrome): uma janela abre e visita")
-    print("os sites sozinha; se algum pedir \"Confirme que é humano\", você clica na caixa.")
+    print("os sites sozinha, 4 de cada vez; se algum pedir \"Confirme que é humano\", você clica na caixa.")
     usar_navegador = sim_nao("Abrir esses sites no navegador no fim?", True)
 
     # 5) Varredura (a planilha é refeita a cada 500 sites; pode abrir quando quiser)

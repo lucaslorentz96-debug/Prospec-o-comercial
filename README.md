@@ -25,9 +25,12 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
      nome de um só (ex.: `REDE`, `cielo`, `pagbank`);
    - **de onde vêm as lojas**:
      - **Automática** (recomendado): sites com o nicho no nome **+ lojas e distribuidoras em geral**
-       (~25 mil sites com loja, store, shop, distribuidora, atacado… no nome). O nicho de cada uma é confirmado
-       pelo **conteúdo** do site: uma distribuidora/atacadista que vende whey e creatina entra em suplementos;
-     - **Busca ampla**: também sites sem essas palavras no nome (centenas de milhares; você escolhe quantos);
+       (~19 mil sites com loja, store, shop, distribuidora, atacado… no nome). O nicho de cada uma é confirmado
+       pelo **conteúdo** do site: uma distribuidora/atacadista que vende whey e creatina entra em suplementos.
+       Sites que só **terminam** em `.shop` ou `.store` (ex.: `premiozone.shop`) ficam para a busca ampla: numa
+       amostra, só 6% tinham gateway (contra 38% dos nomes com loja/store/shop), e quase metade estava fora do ar;
+     - **Busca ampla**: também sites sem essas palavras no nome (centenas de milhares; você escolhe quantos).
+       Os `.shop`/`.store` vêm primeiro;
      - **Minha lista** (`.txt`, um site por linha);
    - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela). Sites que
      varreduras dos últimos 6 meses já leram e que não interessam (com um gateway só: os que não usam esse
@@ -69,22 +72,37 @@ A palavra é procurada no nome do produto. Por isso "Monitor de Pressão" ou "Mo
 Para tirar esses outros sentidos, ponha `-` na frente das palavras: `monitor -pressao -cardiaco -bebe`. Os exemplos
 na planilha mostram o que foi achado.
 
-## Sites que bloqueiam o robô
+## Sites que não abrem
 
-Três etapas, nesta ordem:
+No fim de cada etapa, a tela mostra quantos sites não foram lidos e por quê:
+
+| Motivo na tela | O que o programa faz |
+|---|---|
+| **recusaram o robô** (verificação "não sou robô", erro 403/429) | abre no navegador, se você ligou essa opção (veja abaixo) |
+| **fora do ar** (o endereço não existe, o servidor não responde, ex.: Cloudflare 523 ou 409, ou não há página inicial) | nada a fazer: nas próximas varreduras, esses sites ficam no fim da fila |
+| **não responderam a tempo** / **erro no servidor** | 2ª tentativa, mais devagar; se continuar lento, o navegador tenta |
+| **certificado de segurança com problema** | usa os certificados do Windows, os mesmos do Edge/Chrome; se ainda falhar, tenta o endereço sem `https` |
+| **não permitem robôs** (robots.txt) | respeita; nas próximas varreduras, ficam no fim da fila |
+
+As etapas, nesta ordem:
 
 1. **Leitura normal.** Muitas lojas Nuvemshop carregam a verificação "não sou robô" só no formulário de
    newsletter, e a página da loja vem inteira. Antes elas iam por engano para "Verificar manualmente". Agora são
-   lidas normalmente.
-2. **2ª tentativa, mais devagar.** Sites que recusaram ou demoraram são lidos de novo no fim, com menos
-   conexões ao mesmo tempo. Muitos bloqueios acontecem só por excesso de velocidade. Rodando da sua conexão (não
-   de servidor em nuvem), os bloqueios por país ou por IP de datacenter também somem.
-3. **Navegador (opcional).** Os que continuam recusando abrem no **Edge ou Chrome do seu computador**:
-   - uma janela abre e visita os sites sozinha (página inicial, 1 de pagamento e 1 de produto);
+   lidas normalmente. Um servidor que não aceita conexão em 10 segundos conta como fora do ar, sem esperar duas
+   vezes.
+2. **2ª tentativa, mais devagar.** Sites lentos, com erro no servidor ou com limite de velocidade são lidos de
+   novo no fim. Com o navegador ligado, quem recusou o robô vai direto para o navegador: insistir com o robô
+   quase nunca adianta.
+3. **Navegador (opcional).** Os que recusaram o robô ou continuaram lentos abrem no **Edge ou Chrome do seu
+   computador**:
+   - uma janela abre e visita os sites sozinha, **4 ao mesmo tempo**, cada um numa aba (página inicial, 1 de
+     pagamento e 1 de produto). Num teste com sites de exemplo, 11 sites levaram 19 segundos com 4 abas e
+     69 com uma só. Para parar, feche a janela do navegador: o que já foi lido fica salvo;
    - a análise é a mesma do robô, inclusive o que o site só mostra depois de rodar o JavaScript;
-   - se um site mostrar **"Confirme que é humano"**, o programa apita e **você clica na caixa** dentro da
-     janela. Para pular um site, aperte Enter na tela do programa. Se você não responder duas vezes, ele para de
-     pedir e pula os próximos;
+   - muitas verificações "não sou robô" terminam sozinhas no navegador. Se um site pedir **"Confirme que é
+     humano"**, o programa apita, mostra a aba dele e **você clica na caixa**. As outras abas continuam
+     trabalhando. Para pular um site, aperte Enter na tela do programa. Se você não responder duas vezes, ele
+     para de pedir e pula os próximos;
    - na primeira vez, o programa instala o componente Playwright (~40 MB). Ele usa o Edge/Chrome que você já tem,
      com um perfil separado em `dados\navegador`, sem misturar com suas senhas, abas ou histórico.
 

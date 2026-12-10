@@ -142,15 +142,20 @@ class Fetcher:
                     self.robots[base] = rp
                 else:
                     self.robots[base] = None  # sem robots.txt = permitido
-            except requests.RequestException:
-                self.robots[base] = None
+            except requests.RequestException as e:
+                # servidor fora do ar, que não aceita conexão ou com certificado inválido: a página também
+                # não abriria; a falha vale para o site (não espera o mesmo tempo de novo na página)
+                sem_conexao = isinstance(e, (requests.exceptions.SSLError, requests.exceptions.ConnectTimeout))
+                self.robots[base] = e if sem_conexao or status_do_erro(e) == "fora_do_ar" else None
         rp = self.robots[base]
+        if isinstance(rp, Exception):
+            raise rp
         return True if rp is None else rp.can_fetch(ROBOTS_UA, url)
 
     def _raw_get(self, url: str, max_bytes: int = MAX_BYTES) -> requests.Response:
         """GET com limite de tamanho e de tempo total (2x timeout)."""
         deadline = time.monotonic() + 2 * self.timeout
-        r = self.s.get(url, timeout=self.timeout, allow_redirects=True, stream=True)
+        r = self.s.get(url, timeout=(min(self.timeout, 10), self.timeout), allow_redirects=True, stream=True)
         buf = bytearray()
         try:
             for chunk in r.iter_content(65536):
@@ -190,6 +195,39 @@ def _texto(r: requests.Response) -> str:
             if e.start >= len(raw) - 4:  # página cortada no limite de tamanho, no meio de um caractere
                 return raw.decode(enc, errors="ignore")
     return raw.decode("utf-8", errors="replace")
+
+
+_DNS = re.compile(r"NameResolution|getaddrinfo failed|Name or service not known|No address associated|nodename nor "
+                  r"servname|name resolution|Failed to resolve|Errno 1100[14]|ERR_NAME_NOT_RESOLVED", re.I)
+_SEM_SERVIDOR = re.compile(r"Connection refused|Errno 111\b|WinError 10061|Tunnel connection failed|No route to host|"
+                           r"Network is unreachable|WinError 1006[05]|ERR_CONNECTION_REFUSED|ERR_ADDRESS_UNREACHABLE|"
+                           r"ERR_TUNNEL_CONNECTION_FAILED",
+                           re.I)
+# Cloudflare: 521 servidor desligado, 522/523 servidor não responde, 525/526 certificado do servidor, 530 sem DNS
+# respostas da Cloudflare quando não há site atrás dela. O 409 ("error code: 1001") é o domínio que aponta
+# para a Cloudflare sem nenhum site ligado; ele só conta quando veio mesmo da Cloudflare.
+CLOUDFLARE_FORA_DO_AR = {409: "o endereço não está ligado a nenhum site",
+                         521: "servidor da loja desligado", 522: "servidor da loja não responde",
+                         523: "servidor da loja inacessível", 525: "servidor da loja com erro de certificado",
+                         526: "servidor da loja com certificado inválido", 530: "endereço do servidor não existe"}
+
+
+def _cloudflare_fora_do_ar(r, html: str) -> bool:
+    if r.status_code not in CLOUDFLARE_FORA_DO_AR:
+        return False
+    return r.status_code != 409 or "cloudflare" in str(r.headers.get("server", "")).lower() or bool(
+        re.search(r"error code: 1\d{3}\b", html[:3000]))
+
+
+def status_do_erro(e: Exception) -> str:
+    """fora_do_ar = o endereço não existe (DNS) ou nenhum servidor atende; senão "erro: <tipo>"."""
+    if isinstance(e, requests.exceptions.SSLError):
+        return "erro: SSLError"
+    if isinstance(e, requests.ConnectionError) and not isinstance(e, requests.exceptions.ConnectTimeout):
+        msg = repr(e)
+        if _DNS.search(msg) or _SEM_SERVIDOR.search(msg):
+            return "fora_do_ar"
+    return f"erro: {type(e).__name__}"
 
 
 def _e_xml(r: requests.Response, html: str) -> bool:
@@ -633,6 +671,7 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
     candidates = [url]
     if not urlparse(url).netloc.startswith("www."):
         candidates.append(url.replace("://", "://www.", 1))
+    reserva: list[str] = []
     for cand in candidates:
         try:
             r = f.get_pagina(cand)
@@ -641,13 +680,30 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
             res.status = "bloqueado_robots"
             return res
         except requests.RequestException as e:
-            res.status = f"erro: {type(e).__name__}"
+            st = status_do_erro(e)
+            # vale o motivo da 1ª tentativa; "fora do ar" (ex.: o endereço sem www não existe) só dá lugar a um
+            # sinal de que o servidor existe (certificado, resposta lenta). O endereço sem https não muda o motivo.
+            if cand not in reserva and (not res.status or (res.status == "fora_do_ar" and st in (
+                    "erro: SSLError", "erro: ReadTimeout"))):
+                res.status = st
+            if st == "erro: SSLError" and cand.startswith("https://") and not reserva:
+                # certificado com problema: o navegador também tentaria o endereço sem https
+                reserva.append(cand.replace("https://", "http://", 1))
+                candidates.append(reserva[-1])
+    if r is None and res.status == "fora_do_ar":  # endereço que não existe: nem consulta a plataforma
+        return res
     _add(res, "plataforma", platform_from_dns(f.s, urlparse(url).netloc), limit=10)
     if r is None:
         return res
+    if urlparse(r.url).scheme == "http" and url.startswith("https://"):
+        res.observacao = "lido sem https: o certificado de segurança do site tem problema"
     res.url_final = r.url
     html = _texto(r)
     antibot = S.tela_de_verificacao(html)
+    if not antibot and _cloudflare_fora_do_ar(r, html):
+        res.status = "fora_do_ar"
+        res.observacao = f"Cloudflare {r.status_code}: {CLOUDFLARE_FORA_DO_AR[r.status_code]}"
+        return res
     if r.status_code >= 400 and not antibot:
         res.status = f"http_{r.status_code}"
         return res
@@ -784,9 +840,39 @@ def read_sites(entradas: list[str]) -> list[str]:
 NOMES_MEIOS = {"pix": "Pix", "cartao_credito": "cartão", "cartao_debito": "débito", "boleto": "boleto",
                "parcelado_sem_cartao": "parcelado sem cartão", "outros_meios": "outros"}
 TODOS = ("todos", "qualquer")  # --alvo todos: sem gateway-alvo (busca por produto mostrando o gateway de cada loja)
-# Falhas que valem uma 2ª tentativa mais devagar (limite de velocidade, bloqueio momentâneo, site lento)
+# Falhas que valem uma 2ª tentativa mais devagar (limite de velocidade, bloqueio momentâneo, site lento).
+# fora_do_ar falha na hora (DNS, conexão recusada): repetir custa pouco e pega falhas momentâneas da internet.
 REPETIR = ("bloqueado_antibot", "http_403", "http_429", "http_5", "erro: ReadTimeout", "erro: ConnectTimeout",
-           "erro: ConnectionError", "erro: ChunkedEncodingError", "erro: ProxyError")
+           "erro: ConnectionError", "erro: ChunkedEncodingError", "erro: ProxyError", "fora_do_ar")
+RECUSOU = ("bloqueado_antibot", "http_403")  # recusou o robô: com --navegador vai direto para o navegador
+# O que o navegador consegue ler quando o robô não conseguiu: verificação "não sou robô", recusa e site lento
+PARA_O_NAVEGADOR = ("bloqueado_antibot", "http_403", "http_429", "http_503", "erro: ReadTimeout")
+MOTIVOS = (  # resumo das falhas na tela: (rótulo, começo do status)
+    ("recusaram o robô (verificação \"não sou robô\" ou erro 401/403/429)",
+     ("bloqueado_antibot", "http_401", "http_403", "http_429")),
+    ("estão fora do ar (endereço não existe, servidor desligado ou sem página inicial)",
+     ("fora_do_ar", "http_404", "http_410")),
+    ("não responderam a tempo", ("erro: ReadTimeout", "erro: ConnectTimeout")),
+    ("deram erro no servidor (500, 502, 503…)", ("http_5",)),
+    ("têm certificado de segurança com problema", ("erro: SSLError",)),
+    ("não permitem robôs (robots.txt)", ("bloqueado_robots",)),
+)
+
+
+def resumo_falhas(results: list) -> list[str]:
+    """Linhas para a tela: quantos sites não foram lidos e por quê."""
+    falhas = [r for r in results if r.status != "ok"]
+    if not falhas:
+        return []
+    linhas, resto = [], len(falhas)
+    for rotulo, comeco in MOTIVOS:
+        n = sum(r.status.startswith(comeco) for r in falhas)
+        if n:
+            linhas.append(f"  {n:>7} {rotulo}")
+            resto -= n
+    if resto:
+        linhas.append(f"  {resto:>7} outros erros de conexão")
+    return [f"  Não lidos: {len(falhas)} de {len(results)} sites"] + linhas
 
 
 def _onde_o_alvo(r: Result, alvo: str) -> str:
@@ -830,9 +916,9 @@ class Tela:
         print(f"\r  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}" + " " * 20,
               file=sys.stderr, flush=True)
 
-    def contador(self, rotulo: str, i: int, n: int, results: list[Result]):
+    def contador(self, rotulo: str, i: int, n: int, results: list[Result], extra: str = ""):
         a = self.a
-        partes = []
+        partes = [extra] if extra else []
         if not self.todos:
             partes.append(f"{a.alvo} confirmada: {sum(x.usa_alvo == 'sim' for x in results)}  "
                           f"provável: {sum(x.usa_alvo == 'provavel' for x in results)}")
@@ -873,6 +959,8 @@ def main(argv=None, ao_salvar=None):
     ap.add_argument("--navegador", action="store_true",
                     help="no fim, abre no Edge/Chrome os sites que continuaram recusando (precisa de Playwright)")
     ap.add_argument("--navegador-oculto", action="store_true", help="navegador sem janela (não pede sua ajuda)")
+    ap.add_argument("--navegador-abas", type=int, default=4,
+                    help="quantos sites o navegador abre ao mesmo tempo, cada um numa aba (padrão 4)")
     ap.add_argument("--navegador-espera", type=int, default=90,
                     help="segundos esperando você clicar numa verificação \"não sou robô\" (0 = não pedir)")
     a = ap.parse_args(argv)
@@ -899,10 +987,10 @@ def main(argv=None, ao_salvar=None):
             if k is not None:
                 results[k] = _melhor(r, results[k])
 
-    def recebe(r: Result, i: int, n: int, rotulo: str = "Verificados"):
+    def recebe(r: Result, i: int, n: int, rotulo: str = "Verificados", extra: str = ""):
         if a.tela_so_alvo:
             tela.linha(r)
-            tela.contador(rotulo, i, n, results)
+            tela.contador(rotulo, i, n, results, extra)
         else:
             flag = {"sim": f"{a.alvo} ✔", "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
             nflag = "[nicho]" if r.nicho else ("[produto]" if r.vende_produto in ("sim", "provavel") else "")
@@ -910,6 +998,7 @@ def main(argv=None, ao_salvar=None):
 
     def varre(sites: list[str], workers: int, timeout: int, rotulo: str) -> list[Result]:
         novos: list[Result] = []
+        lidos = 0
         with ProcessPoolExecutor(max_workers=workers) as ex:
             futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando): s
                     for s in sites}
@@ -924,9 +1013,10 @@ def main(argv=None, ao_salvar=None):
                     results.append(r)
                 else:
                     if r.status == "ok":
-                        r.observacao = "lido na 2ª tentativa"
+                        r.observacao = r.observacao or "lido na 2ª tentativa"
+                        lidos += 1
                     substitui([r])
-                recebe(r, i, len(sites), rotulo)
+                recebe(r, i, len(sites), rotulo, "" if rotulo == "Verificados" else f"lidos agora: {lidos}")
                 if rotulo == "Verificados" and i % 500 == 0:  # salva parcial em varreduras longas
                     write_outputs(results, a.saida, formatos)
                     if ao_salvar:
@@ -935,23 +1025,35 @@ def main(argv=None, ao_salvar=None):
 
     varre(uniq, a.workers, a.timeout, "Verificados")
 
-    # 2ª tentativa: mais devagar (bloqueio por excesso de velocidade, site lento, limite momentâneo)
-    falhas = [r.site for r in results if r.status.startswith(REPETIR)]
+    # 2ª tentativa: mais devagar (bloqueio por excesso de velocidade, site lento, limite momentâneo).
+    # Com o navegador ligado, quem recusou o robô vai direto para ele: insistir com o robô quase nunca adianta.
+    repetir = tuple(x for x in REPETIR if not (a.navegador and x in RECUSOU))
+    falhas = [r.site for r in results if r.status.startswith(repetir)]
+    if (falhas and not a.sem_repetir) or (a.navegador and any(r.status.startswith(PARA_O_NAVEGADOR)
+                                                                for r in results)):
+        for linha in [""] + resumo_falhas(results):  # o motivo de cada falha, antes de tentar de novo
+            print(linha, file=sys.stderr)
     if falhas and not a.sem_repetir:
-        print(f"\n\n2ª tentativa, mais devagar, para {len(falhas)} sites que falharam ou recusaram…",
-              file=sys.stderr, flush=True)
-        novos = varre(falhas, max(2, min(6, a.workers // 4)), max(a.timeout, 25), "2ª tentativa")
+        quem = "que falharam" if a.navegador else "que falharam ou recusaram"
+        print(f"\n2ª tentativa, mais devagar, para {len(falhas)} sites {quem}…", file=sys.stderr, flush=True)
+        novos = varre(falhas, max(2, min(12, a.workers // 2)), max(a.timeout, 25), "2ª tentativa")
         print(f"\n  2ª tentativa: {sum(r.status == 'ok' for r in novos)} de {len(falhas)} lidos.", file=sys.stderr)
         write_outputs(results, a.saida, formatos)
         if ao_salvar:
             ao_salvar()
 
     # Navegador: os que continuam recusando abrem no Edge/Chrome (você clica se o site pedir)
-    bloqueados = [r.site for r in results if r.status.startswith(("bloqueado_antibot", "http_403", "http_429"))]
+    ordem = {normalize(s): i for i, s in enumerate(uniq)}  # os mais acessados primeiro, como na lista
+    bloqueados = sorted((r.site for r in results if r.status.startswith(PARA_O_NAVEGADOR)),
+                        key=lambda s: ordem.get(s, len(ordem)))
     if a.navegador and bloqueados:
         from . import navegador as NV
 
-        print(f"\n\nAbrindo no navegador {len(bloqueados)} sites que recusaram o robô…", file=sys.stderr, flush=True)
+        minutos = max(1, round(len(bloqueados) / (3.5 * max(1, a.navegador_abas))))  # ~3,5 sites/min por aba
+        tempo = f"{minutos} min" if minutos < 60 else f"{minutos // 60} h {minutos % 60:02d} min"
+        print(f"\n\nAbrindo no navegador {len(bloqueados)} sites que recusaram o robô ou demoraram demais "
+              f"({a.navegador_abas} por vez, ~{tempo}). Pode fechar a janela do navegador para parar: o que já "
+              "foi lido fica salvo.", file=sys.stderr, flush=True)
         if not a.navegador_oculto and a.navegador_espera > 0:
             print("  Se um site pedir \"Confirme que é humano\", clique na caixa na janela do navegador.\n"
                   "  Para pular um site, aperte Enter aqui.", file=sys.stderr, flush=True)
@@ -965,7 +1067,8 @@ def main(argv=None, ao_salvar=None):
 
             try:
                 novos = NV.reler(bloqueados, a.alvo, nicho, produto, quando, visivel=not a.navegador_oculto,
-                                 espera_humano=a.navegador_espera, so_lojas=a.so_lojas, ao_resultado=pelo_navegador)
+                                 espera_humano=a.navegador_espera, so_lojas=a.so_lojas, ao_resultado=pelo_navegador,
+                                 abas=a.navegador_abas)
                 print(f"\n  Navegador: {sum(r.status == 'ok' for r in novos)} de {len(bloqueados)} lidos.",
                       file=sys.stderr)
             except NV.SemNavegador as e:
@@ -974,6 +1077,7 @@ def main(argv=None, ao_salvar=None):
             except KeyboardInterrupt:
                 print("\n  Navegador interrompido; salvando o que já foi lido.", file=sys.stderr)
 
+    falhas_txt = resumo_falhas(results)
     if a.so_alvo and not todos:
         results = [r for r in results if r.usa_alvo != "nao" or r.status.startswith(REPETIR)]
     if a.so_nicho:
@@ -989,6 +1093,8 @@ def main(argv=None, ao_salvar=None):
     else:
         arquivos = " / ".join(f"{a.saida}.{ext}" for ext in formatos)
         print(f"\nPronto: {resumo}. Arquivos: {arquivos}", file=sys.stderr)
+    for linha in falhas_txt:
+        print(linha, file=sys.stderr)
 
 
 if __name__ == "__main__":
