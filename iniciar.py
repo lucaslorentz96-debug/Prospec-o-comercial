@@ -303,8 +303,8 @@ def main():
     lista.write_text("\n".join(sites) + "\n", encoding="utf-8")
 
     # 4) Sites que bloqueiam o robô
-    print("\nAlguns sites recusam robôs. No fim da varredura o programa tenta de novo, mais devagar.")
-    print("Os que ainda recusarem podem ser abertos no seu navegador (Edge ou Chrome): uma janela abre e visita")
+    print("\nAlguns sites recusam robôs. No fim da varredura, os que demoraram são lidos de novo, mais devagar,")
+    print("e os que recusaram podem ser abertos no seu navegador (Edge ou Chrome): uma janela abre e visita")
     print("os sites sozinha, 4 de cada vez; se algum pedir \"Confirme que é humano\", você clica na caixa.")
     usar_navegador = sim_nao("Abrir esses sites no navegador no fim?", True)
 
