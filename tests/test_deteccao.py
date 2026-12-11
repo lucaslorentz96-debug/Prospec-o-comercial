@@ -218,6 +218,11 @@ def test_selos_da_tray_com_gateway_no_nome():
     assert res.cartao_credito == "Rede (provável)"  # bandeira sem gateway = adquirente própria; o site cita a Rede
     assert res.cartao_parcelado == "Rede (provável) — até 12x sem juros"
     assert "Vindi" not in res.gateways  # o ícone de boleto da Tray é o mesmo para qualquer gateway
+    # a Tray gera esses ícones das formas de pagamento ativas: o gateway do nome está confirmado
+    assert "Mercado Pago (confirmado)" in res.gateways
+    vindi = _gateways('<footer><img data-src="https://images.tcdn.com.br/f/pag_peqpix.png" alt="Pix - Vindi"></footer>')
+    assert vindi.gateways == "Vindi/Yapay (confirmado)"
+    assert any(n == "ativo" and "ícone de pagamento da Tray: Pix - Vindi" in e for n, e in vindi._gw["Vindi/Yapay"])
 
 
 def test_parcelas_no_texto():
@@ -881,6 +886,23 @@ def test_falsos_positivos_reais_nao_contam():
     # já o link de pagamento do PagSeguro (checkout no começo do caminho) confirma
     assert "PagSeguro/PagBank (confirmado)" in _gateways(
         '<a href="https://pagseguro.uol.com.br/checkout/v2/cart.html?action=add&itemCode=AB12">Comprar</a>').gateways
+    # o nome da própria loja não é o domínio do gateway (rollingstone.com.br não é stone.com.br)
+    assert _gateways('<script src="https://rollingstone.com.br/js/app.js"></script>').gateways == ""
+    assert _gateways('<script src="https://3ds-nx-js.stone.com.br/live/v2/3ds2.min.js"></script>'
+                     ).gateways == "Stone (instalado)"
+    # logo do gateway citado no código é imagem, não sistema
+    logo = '<script>var logo = "https://assets.facilzap.app.br/infinitepay-logo.png";</script>'
+    assert "(instalado)" not in _gateways(logo).gateways
+    # plataforma que traz no código de TODA loja o modelo de pagamento de cada gateway (texto com HTML dentro)
+    modelos = ('<script>var t = {"pagamento\\/paypalcard":"<script type=\\"text\\/javascript\\" src=\\"https:\\/\\/'
+               'loja.com.br\\/common\\/js\\/payment\\/paypal.js?v=1\\"><\\/script>\\n<div class=\\"mt-2\\">",'
+               '"pagamento\\/mercadopago":"<div class=\\"mp\\"><script src=\\"https:\\/\\/www.mercadopago.com\\/v2\\/'
+               'security.js\\"><\\/script><\\/div>"};</script>')
+    assert _gateways(modelos).gateways == ""
+    # frase dentro de JSON dentro de texto (Next.js): continua sendo frase
+    faq = ('<script>self.__next_f.push([1,"{\\"faq\\":\\"A loja integra com Asaas, Mercado Pago e Pagar.me\\",'
+           '\\"sdk\\":\\"https://sdk.mercadopago.com/js/v2\\"}"])</script>')
+    assert _gateways(faq).gateways == "Mercado Pago (instalado)"
 
 
 def test_codigo_que_so_cita_o_gateway_e_provavel():
@@ -904,6 +926,25 @@ def test_configuracao_de_pagamento_da_vtex_confirma():
     # a lista de TUDO o que a plataforma aceita (3 gateways ou mais) não diz qual a loja usa
     todos = '<script>var c = {"payment_methods":["mercadopago","pagseguro","paypal","cielo"]};</script>'
     assert "(confirmado)" not in _gateways(todos).gateways
+    # ícones do rodapé (VTEX: "acceptedPaymentMethods") são selo, não configuração (caso lojananai)
+    rodape = ('<script>{"acceptedPaymentMethods":{"title":"Formas de pagamento","paymentMethods":[{"alt":"pagseguro",'
+              '"icon":{"icon":"pagseguro"}},{"alt":"visa","icon":{"icon":"visa"}}]}}</script>')
+    assert "(confirmado)" not in _gateways(rodape).gateways
+    # código de tela que escolhe a forma de pagamento não é configuração (caso distribuidoracouto)
+    tela = '<button @click="checkout.payment_method = \'paypal\'">PayPal</button>'
+    assert "(confirmado)" not in _gateways(tela).gateways
+
+
+def test_modulo_magento_do_gateway_e_instalado():
+    # caso real (vários Magento): o módulo da Pagaleve ligado põe a rota dele na configuração de seções
+    html = ('<script type="text/x-magento-init">{"*":{"Magento_Customer/js/section-config":{"sections":'
+            '{"stores\\/store\\/switch":["*"],"paypal\\/express\\/placeorder":["cart"],"pagaleve\\/checkout\\/approve"'
+            ':["cart"]},"clientSideSections":["cart-data"]}}}'
+            '</script>')
+    res = _gateways(html, "Pagaleve (Pix parcelado)")
+    assert (res.gateways, res.usa_alvo) == ("Pagaleve (Pix parcelado) (instalado)", "instalado")
+    assert res.evidencia_alvo.startswith("módulo Magento do gateway no site (rota pagaleve/checkout/approve)")
+    # o módulo do PayPal vem em todo Magento (rota paypal/express/…): não diz nada
 
 
 def test_vitrine_da_nuvemshop_mostra_o_gateway_ativo():

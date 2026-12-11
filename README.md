@@ -162,7 +162,8 @@ São quatro níveis de certeza (na coluna `gateways`, na coluna `uso` das abas d
   - WooCommerce: a API pública do carrinho;
   - Nuvemshop: a janela de meios de pagamento do produto e a configuração de pagamento que vem junto de cada
     produto da vitrine (página inicial, categorias);
-  - Tray: a tabela "Formas de pagamento" do produto e os ícones de pagamento que a Tray gera das formas ativas;
+  - Tray: a tabela "Formas de pagamento" do produto e os ícones de pagamento que a Tray gera das formas ativas
+    (ex.: "Pix - Vindi");
   - Irroba: o simulador "Mais formas de pagamento" do produto;
   - Shopify: `shopifyPaymentsEnabled: true` e o botão do PayPal ligado na loja;
   - VTEX e outras: a configuração de pagamento da página (ex.: `PaymentSystemName`), quando ela cita 1 ou 2
@@ -171,16 +172,17 @@ São quatro níveis de certeza (na coluna `gateways`, na coluna `uso` das abas d
   O link ou formulário que manda o pagamento para o gateway também confirma (ex.: preferência do Mercado Pago,
   `pagseguro.uol.com.br/v2/checkout/payment.html`).
 - **instalado** (`usa_alvo` = `instalado`, verde-claro) — o site **carrega** o sistema do gateway: script ou SDK
-  (ex.: `sdk.mercadopago.com/js/v2`, `assets.pagar.me`), app ou plugin (`woo-rede`, `woo-mercado-pago`…). Mas a
-  loja não mostra a lista de formas de pagamento ativas para conferir. Quase sempre é o gateway em uso, mas pode
-  ser um app instalado e desligado. Exemplo real: várias lojas Nuvemshop carregam o app do Asaas e cobram com o
-  Mercado Pago ou o Nuvem Pago. Quando a lista aparece e não tem o gateway, ele desce para "provável".
+  (ex.: `sdk.mercadopago.com/js/v2`, `assets.pagar.me`), app, plugin (`woo-rede`, `woo-mercado-pago`…) ou módulo
+  Magento (ex.: a rota `pagaleve/checkout/approve`). Mas a loja não mostra a lista de formas de pagamento ativas
+  para conferir. Quase sempre é o gateway em uso, mas pode ser um app instalado e desligado. Exemplo real: várias
+  lojas Nuvemshop carregam o app do Asaas e cobram com o Mercado Pago ou o Nuvem Pago. Quando a lista aparece e
+  não tem o gateway, ele desce para "provável".
 - **selo** (`usa_alvo` = `selo`, azul) — a loja **mostra o logo/selo** do gateway na área "Formas de pagamento"
   (como no rodapé da windistribuidora), põe o banner oficial dele (ex.: o do PagSeguro) ou escreve "transações
-  processadas pela Cielo". É o que a loja diz, mas o
-  selo pode estar lá sem o gateway em uso (tema antigo, selo de enfeite). Exemplo real: a capas25atacado (Tray)
-  mostra os selos da Cielo e do Mercado Pago, mas a tabela de pagamento dela só tem Pix e boleto pela Vindi:
-  sai **Vindi/Yapay (confirmado); Cielo (selo); Mercado Pago (selo)**.
+  processadas pela Cielo". É o que a loja diz, mas o selo pode estar lá sem o gateway em uso (tema antigo, selo de
+  enfeite). Exemplo real: a capas25atacado (Tray) mostra os selos da Cielo e do Mercado Pago, mas a tabela de
+  pagamento dela só tem Pix e boleto pela Vindi: sai **Vindi/Yapay (confirmado); Cielo (selo); Mercado Pago
+  (selo)**.
 - **provável** (`usa_alvo` = `provavel`, amarelo) — indício que vale conferir:
   - o nome do gateway no texto perto de palavras de pagamento;
   - o nome só citado no código do site, sem carregar nada do gateway ("o código do site cita…");
@@ -192,10 +194,16 @@ reais davam "confirmado" antes e hoje não contam:
 
 - aviso de pré-conexão ao navegador (`dns-prefetch`, `preconnect`): as lojas Yampi e Dooca pré-conectam no Mercado
   Pago em todas as lojas, usem ou não;
-- listas de domínios: o OpenCart lista 20 gateways entre os "sites a ignorar" da estatística, e o SDK do Facebook
-  traz uma lista de domínios permitidos;
-- o nome dentro de imagem ou fonte embutida (base64), em textos, traduções e rotas do tema;
-- link para a página comercial do gateway (ex.: `cielo.com.br/e-commerce/`) e logo hospedado no site dele;
+- listas de domínios: o OpenCart lista 20 gateways entre os "sites a ignorar" da estatística (o Matomo também), e
+  o SDK do Facebook traz uma lista de domínios permitidos;
+- modelos de página guardados como texto: uma plataforma traz no código de toda loja o modelo de pagamento de cada
+  gateway (PayPal, Mercado Pago, Pagar.me…), use ou não;
+- a lista de ícones do rodapé (ex.: VTEX): é selo, não configuração;
+- o módulo do PayPal que já vem em todo Magento;
+- o nome dentro de imagem ou fonte embutida (base64), em textos, traduções e rotas do tema, e o nome da própria loja
+  (rollingstone.com.br não é a Stone);
+- link para a página comercial ou de documentação do gateway (ex.: `cielo.com.br/e-commerce/`) e logo hospedado no
+  site dele;
 - a política de privacidade de vários supermercados, que lista "PagarMe, MercadoPago, Cielo, GetNet, eRede,
   SafraPay": é só uma lista e não diz qual eles usam.
 

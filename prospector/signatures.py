@@ -110,6 +110,11 @@ GATEWAYS = {
     "PicPay": {"forte": [r"ecommerce\.picpay\.com", r"appws\.picpay\.com"], "media": [r"(?<![a-z])picpay(?![a-z])"], "texto": [r"\bPicPay\b"]},
     "iPag": {"forte": [r"api\.ipag\.com\.br", r"js\.ipag\.com\.br"], "media": [r"(?<![a-z])ipag(?![a-z])"], "texto": [r"\biPag\b"]},
 }
+# Domínio do gateway só vale inteiro: "rollingstone.com.br" (a loja) não é "stone.com.br", nem "bitkoin.com.br" é
+# a Koin. Os padrões "forte" que são domínio ganham a borda da esquerda.
+for _sig in GATEWAYS.values():
+    _sig["forte"] = [p if p.startswith("(?") or "\\." not in p or not p[0].isalpha() else r"(?<![a-z0-9-])" + p
+                     for p in _sig["forte"]]
 
 # Trechos que a plataforma põe em TODA loja e que não indicam uso do gateway (removidos antes da análise):
 #   Nuvemshop: <meta name="nuvempay-logo" …nuvempago@2x.png> aparece até em lojas que usam Stone ou Mercado Pago.

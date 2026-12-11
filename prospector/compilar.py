@@ -195,8 +195,8 @@ NIVEIS_TXT = (
     "\"Formas de pagamento\" e ícones de pagamento da Tray, simulador de pagamento da Irroba, Shopify Payments "
     "ligado, botão PayPal do Shopify), ou a página manda o pagamento para ele (link ou formulário de pagamento do "
     "gateway, configuração de pagamento da página). É a prova mais forte. "
-    "instalado = o site carrega o sistema do gateway (script, SDK, plugin ou app), mas não deu para ver a lista "
-    "de formas de pagamento ativas: quase sempre é o gateway em uso, mas pode ser um app instalado e desligado "
+    "instalado = o site carrega o sistema do gateway (script, SDK, plugin, app ou módulo), mas não deu para ver a "
+    "lista de formas de pagamento ativas: quase sempre é o gateway em uso, mas pode ser um app instalado e desligado "
     "(ex.: app do Asaas na Nuvemshop com o Mercado Pago cobrando). "
     "selo = a loja mostra o logo/selo dele na área de formas de pagamento, ou escreve \"pagamento processado pela "
     "X\": é o que a loja diz, mas o selo pode estar lá sem o gateway em uso (tema antigo, selo de enfeite). "
@@ -245,7 +245,7 @@ def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None 
          f"Irroba), ou a página manda o pagamento para a {alvo} (link ou formulário de pagamento). É a prova mais "
          f"forte."),
         ("usa_alvo = instalado",
-         f"O site carrega o sistema da {alvo} (script, SDK, plugin ou app), mas a loja não mostra a lista de "
+         f"O site carrega o sistema da {alvo} (script, SDK, plugin, app ou módulo), mas a loja não mostra a lista de "
          f"formas de pagamento ativas para conferir. Quase sempre a {alvo} está em uso, mas pode ser um app "
          f"instalado e desligado. Na dúvida, veja o checkout."),
         ("usa_alvo = selo",

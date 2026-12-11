@@ -404,6 +404,21 @@ def selos(soup) -> tuple[list[tuple[str, str, int]], bool]:
     return out, direto
 
 
+def tray_icones(soup) -> dict[str, list[str]]:
+    """Ícones de pagamento da Tray (pag_peq…) com o gateway no nome ("Pix - Vindi", "Boleto - Mercado Pago"). A Tray
+    gera esses ícones a partir das formas de pagamento ATIVAS da loja. Devolve {gateway: [nomes]}."""
+    out: dict[str, list[str]] = {}
+    for img in soup.find_all("img"):
+        if "pag_peq" not in (img.get("data-src") or img.get("src") or ""):
+            continue
+        alt = (img.get("alt") or img.get("title") or "").strip()
+        m = _ALT_MEIO_GW.match(alt) if len(alt) <= 80 else None
+        gw = gateway_conhecido(m.group(2)) if m and meio_do_texto(m.group(1)) else None
+        if gw and alt not in out.get(gw, []):
+            out.setdefault(gw, []).append(alt)
+    return out
+
+
 # a aba "Formas de pagamento" do produto: data-url (tema padrão) ou data-tab-url (temas novos)
 TRAY_FORMAS_URL = re.compile(r'data-(?:tab-)?url="(/mvc/store/product/payment_options\?[^"]+)"')
 

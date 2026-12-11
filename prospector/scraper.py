@@ -429,7 +429,10 @@ _TEC_ATTR = re.compile(r"""([a-z_:][-a-z0-9_:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+
 # JSON dentro de texto de script (Next.js, Shopify): \"nome\":\"Pagarme\", &quot;, <strong>, https:\/\/, -
 _TEC_ESCAPES = (("\\\\\"", '"'), ('\\"', '"'), ("&quot;", '"'), ("&amp;", "&"), ("\\\\/", "/"), ("\\/", "/"))
 _TEC_UNICODE = re.compile(r"\\{1,2}u00([0-9a-f]{2})")
-_TEC_ASPAS = (re.compile(r'"[^"\n]*"'), re.compile(r"'[^'\n]*'"))
+# texto entre aspas, com os escapes (\" não fecha o texto): "…", '…'
+_TEC_TEXTO = re.compile(r""""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'""")
+_TEC_UM_NIVEL = re.compile(r"\\(.)")  # tira um nível de escape: \" → ", \\\" → \", \/ → /
+_TEC_HTML = re.compile(r"<[a-z][a-z0-9-]*[\s/>]")
 # campo de configuração vazio ou desligado ("fingerprintSafrapay":"", "useSafrapay":false): não é uso
 _TEC_VAZIO = re.compile(r'"[^"\n]{1,80}"\s*:\s*(?:""|null|false|\[\]|\{\})')
 # 3 ou mais domínios seguidos ("mercadopago.com","pagar.me","stone.com.br"…): lista de sites a ignorar, permitidos
@@ -441,6 +444,7 @@ _TEC_URL = re.compile(r"""(?:https?:)?//([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)
 # endereço chamado pelo código que é sistema do gateway (SDK, API, script), e não página do site dele
 _TEC_HOST_SISTEMA = re.compile(r"^(?:api|sdk|js|secure|static|assets|cdn|checkout|stc|resources|scripts|ws|3ds)"
                                r"[\w-]*\.|^provider-public-assets\.")
+_TEC_MIDIA = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm)(?:[?#]|$)")
 _TEC_CAMINHO_SISTEMA = re.compile(r"\.(?:m?js|css)(?:[?#]|$)|/(?:js|sdk|api|v\d+|checkout|payments?|widgets?|embed|"
                                   r"static|assets|scripts?|plugins?|modules?|antifraud|security|3ds\w*)(?:[/?#.]|$)")
 # link ou formulário que é o próprio pagamento (preferência do Mercado Pago, checkout do PagSeguro…); página de
@@ -453,15 +457,30 @@ _TEC_DICA = re.compile(r"dns-prefetch|preconnect|prefetch|prerender")
 _TEC_IMAGEM = re.compile(r"img|image|source|picture|use|amp-img|lazy-image")
 
 
+def _tira_frases(codigo: str, nivel: int = 0) -> str:
+    """Apaga os textos entre aspas que têm espaço (frases); os curtos ficam. Texto com JSON dentro (\"…\", caso
+    do Next.js) é lido um nível abaixo, do mesmo jeito; texto com HTML dentro é modelo de página guardado (ex.: uma
+    plataforma que traz no código de TODA loja o modelo de pagamento de cada gateway): não carrega nada, sai."""
+    def troca(m: re.Match) -> str:
+        aspa, dentro = m.group(0)[0], m.group(1) if m.group(1) is not None else m.group(2)
+        if "\\" + aspa in dentro or '\\"' in dentro:  # JSON/HTML dentro do texto
+            dentro = _TEC_UM_NIVEL.sub(lambda e: {"n": "\n", "t": "\t", "r": "\r"}.get(e.group(1), e.group(1)), dentro)
+            if nivel >= 2 or _TEC_HTML.search(dentro):
+                return aspa * 2
+            return aspa + _tira_frases(dentro, nivel + 1) + aspa
+        return aspa * 2 if re.search(r"\s|\\[nrt]", dentro) else m.group(0)
+    return _TEC_TEXTO.sub(troca, codigo)
+
+
 def _sem_frases(codigo: str) -> str:
     """Código/JSON sem as frases: apaga o que está entre aspas e tem espaço ("Dados compartilhados com PagarMe,
     Cielo…"); endereços, chaves e valores curtos ("name":"Pagarme", "sdkUrl":"https://…") ficam. Apaga também
-    listas de domínios, imagens embutidas (base64) e campos vazios ou desligados."""
+    modelos de HTML guardados em texto, listas de domínios, imagens embutidas (base64) e campos vazios ou
+    desligados."""
+    codigo = _tira_frases(codigo.replace("&quot;", '"').replace("&amp;", "&"))
     codigo = _TEC_UNICODE.sub(lambda m: chr(int(m.group(1), 16)), codigo)
     for a, b in _TEC_ESCAPES:
         codigo = codigo.replace(a, b)
-    for rx in _TEC_ASPAS:
-        codigo = rx.sub(lambda m: m.group(0) if not re.search(r"\s", m.group(0)) else '""', codigo)
     codigo = _TEC_BASE64.sub("", _TEC_LISTA_DOMINIOS.sub("", codigo))
     for _ in range(3):  # {"nuvempago":{"enabled":false}} → {"nuvempago":{}} → {}
         codigo, n = _TEC_VAZIO.subn("", codigo)
@@ -476,6 +495,8 @@ def _sistemas_no_codigo(codigo: str) -> list[str]:
     out = []
     for m in _TEC_URL.finditer(codigo):
         host, caminho = m.group(1), m.group(2) or ""
+        if _TEC_MIDIA.search(caminho):  # logo/ícone/fonte (ex.: assets.…/infinitepay-logo.png) é selo, não sistema
+            continue
         if _TEC_HOST_SISTEMA.search(host) or _TEC_CAMINHO_SISTEMA.search(caminho):
             out.append("código " + m.group(0))
     return out
@@ -532,6 +553,22 @@ def _tecnico(low: str) -> tuple[str, str]:
     return "\n".join(carrega), "\n".join(codigo)
 
 
+_MAGENTO_SECOES = re.compile(r'"sections"\s*:\s*\{')
+_MAGENTO_ROTA = re.compile(r'"([a-z0-9_]+(?:/[a-z0-9_]+)+)"\s*:\s*\[')
+_MAGENTO_NUCLEO = {"paypal", "braintree"}  # módulos que já vêm em todo Magento, usados ou não
+
+
+def _rotas_magento(low: str) -> list[str]:
+    """Rotas da configuração de seções do Magento 2 (Magento_Customer/js/section-config): uma por módulo ligado."""
+    if "section-config" not in low:
+        return []
+    out: list[str] = []
+    for m in _MAGENTO_SECOES.finditer(low):
+        bloco = _valor_json(low, m.end() - 1, limite=60_000).replace("\\/", "/")  # "pagaleve\/checkout\/approve"
+        out += [r.group(1) for r in _MAGENTO_ROTA.finditer(bloco)]
+    return out
+
+
 def _linha(texto: str, ini: int, fim: int) -> str:
     """A linha de `texto` que contém o trecho [ini, fim)."""
     a = texto.rfind("\n", 0, ini) + 1
@@ -549,7 +586,10 @@ def _curto(url: str, n: int = 110) -> str:
 # Vale como forma de pagamento ATIVA quando cita 1 ou 2 gateways; com 3 ou mais é a lista do que a plataforma
 # aceita, não do que a loja usa.
 _CONFIG_PAG = re.compile(r"""["']?(?:payment_?methods?|payment_?options?|payment_?system_?name|"""
-                         r"""payment_?method_?name)["']?\s*[:=]\s*""")
+                         r"""payment_?method_?name)["']?\s*(?::|=(?=\s*[\[{]))\s*""")
+# lista de ícones/selos para mostrar (ex.: rodapé da VTEX: {"alt":"pagseguro","icon":…}) é selo, não
+# configuração
+_CONFIG_ICONES = re.compile(r"""["'](?:icon|alt|image|img|logo|src|imagesrc|flag|bandeira)["']\s*:""")
 _CONFIG_VALOR = re.compile(r"""["']([^"'\n<>{}\[\]]{2,40})["']""")
 _FECHA = {"[": "]", "{": "}"}
 
@@ -585,6 +625,8 @@ def _config_de_pagamento(low: str) -> dict[str, str]:
         valor = _valor_json(texto, m.end())
         if valor[:1] == '"' and valor[1:2] in "[{":  # lista dentro de texto JSON ("[{"code":"adyen_cc"…)
             valor = _valor_json(texto, m.end() + 1)
+        if _CONFIG_ICONES.search(valor):
+            continue
         achados: dict[str, str] = {}
         for v in _CONFIG_VALOR.findall(valor):
             v = v.strip()
@@ -652,6 +694,16 @@ def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None 
             if hits:
                 res._gw.setdefault(gw, []).append(("forte", f"plugin WordPress no site ({', '.join(hits[:3])}) @ {page_url}"))
 
+    # Módulos Magento: cada módulo ligado põe as rotas dele na configuração da página
+    # ("pagaleve/checkout/approve")
+    rotas = _rotas_magento(low)
+    for gw, pat in S.WP_NAMESPACES.items() if rotas else ():
+        hits = [r for r in rotas if re.search(pat, r.split("/")[0]) and r.split("/")[0] not in _MAGENTO_NUCLEO
+                and not (gw == "Rede" and S.REDE_FALSE_POSITIVE.search(r.replace("_", " ")))]
+        if hits:
+            res._gw.setdefault(gw, []).append(("forte", f"módulo Magento do gateway no site (rota {hits[0]}) "
+                                                        f"@ {page_url}"))
+
     # Gateways — nível médio (selos/imagens em contexto de pagamento)
     for own, pay_ctx, strict_ctx in _img_contexts(soup):
         if not pay_ctx:
@@ -671,6 +723,11 @@ def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None 
     for meio, gw, nivel in achados:
         M.adiciona(res, meio, gw, nivel)
     res._cartao_direto = res._cartao_direto or direto
+    # ícones de pagamento da Tray com o gateway no nome ("Pix - Vindi"): a Tray gera das formas de pagamento ativas
+    for gw, alts in M.tray_icones(soup).items():
+        if gw in S.GATEWAYS:
+            res._gw.setdefault(gw, []).append(("ativo", "forma de pagamento ativa na loja (ícone de pagamento da "
+                                                        f"Tray: {', '.join(alts[:3])}) @ {page_url}"))
     nuvem = M.nuvemshop(soup, html)
     if nuvem:
         lista, parcelas, por_aba = nuvem
@@ -871,7 +928,8 @@ USO = {"ativo": "sim", "forte": "instalado", "media": "selo", "fraca": "provavel
 NIVEL = {"ativo": 0, "forte": 1, "media": 2, "fraca": 3}
 ORDEM_USO = {"sim": 0, "instalado": 1, "selo": 2, "provavel": 3, "nao": 4}
 COM_ALVO = ("sim", "instalado", "selo", "provavel")  # usa_alvo de quem usa o gateway-alvo (em qualquer nível)
-ACHOU = {"sim": "CONFIRMADA", "instalado": "instalada (sem ver o checkout)", "selo": "só selo", "provavel": "provável"}
+ACHOU = {"sim": "CONFIRMADA", "instalado": "instalada (sem ver o checkout)", "selo": "só selo",
+         "provavel": "provável"}
 
 
 def nivel_de(ev: list) -> str:
@@ -1338,7 +1396,8 @@ def main(argv=None, ao_salvar=None):
     ap.add_argument("--produto-quando", choices=("alvo", "todos"), default=None,
                     help="conferir o produto só nas lojas com o gateway-alvo (padrão) ou em todas")
     ap.add_argument("--so-lojas", action="store_true", help="só aprofunda sites que parecem loja virtual")
-    ap.add_argument("--so-alvo", action="store_true", help="na saída, manter só quem usa o gateway-alvo (sim/instalado/selo/provavel)")
+    ap.add_argument("--so-alvo", action="store_true",
+                    help="na saída, manter só quem usa o gateway-alvo (sim/instalado/selo/provavel)")
     ap.add_argument("--tela-so-alvo", action="store_true",
                     help="na tela, mostra só o progresso e as lojas que usam o gateway-alvo")
     ap.add_argument("--so-nicho", action="store_true", help="na saída, manter só sites do nicho")
