@@ -741,6 +741,7 @@ def _aplica_checkout(res: Result):
     mas NÃO está na lista → rebaixado para "provável" (pode estar desativado).
     Lista vazia = inconclusivo (alguns gateways só aparecem com produto no carrinho): nada muda.
     """
+    cedidos: dict[str, list[str]] = {}
     if res._wc:
         ids = {gw: [m for m in res._wc if re.search(pat, m, re.I)] for gw, pat in S.WC_PAYMENT_IDS.items()}
         ativos = {gw: f"forma de pagamento ativa no checkout ({', '.join(v[:4])})" for gw, v in ids.items() if v}
@@ -748,8 +749,17 @@ def _aplica_checkout(res: Result):
         aviso = ("aparece no site (plugin/selo), mas não está entre as formas de pagamento ativas do checkout: "
                  + (", ".join(res._wc[:6]) or "nenhuma"))
     elif res._nuvem:
-        ativos = {gw: f"meio de pagamento ativo na loja (Nuvemshop: {', '.join(m.replace('_', ' ') for m in meios)})"
-                  for gw, meios in res._nuvem.items() if gw in S.GATEWAYS}
+        cedidos = M.nuvem_pago_primeiro(res)  # um meio por forma de pagamento: o Nuvem Pago fica com as dele
+        ativos = {}
+        for gw, meios in res._nuvem.items():
+            if gw not in S.GATEWAYS or (gw in cedidos and not meios):  # perdeu tudo para o Nuvem Pago: abaixo
+                continue
+            ativos[gw] = f"meio de pagamento ativo na loja (Nuvemshop: {M.formas(meios) or 'aba na janela de parcelas'}"
+            if gw in cedidos:
+                ativos[gw] += (f"; {M.formas(cedidos[gw])} ficam com o Nuvem Pago" if gw in M.SO_TRANSPARENTE else
+                               f"; em {M.formas(cedidos[gw])}, só como opção externa: o Nuvem Pago fica com o "
+                               "checkout transparente")
+            ativos[gw] += ")"
         sujeitos = set(S.GATEWAYS)
         aviso = ("aparece no site, mas não está entre os meios de pagamento da loja (Nuvemshop): "
                  + ", ".join(res._nuvem))
@@ -757,8 +767,16 @@ def _aplica_checkout(res: Result):
         return
     for gw, ev in ativos.items():
         res._gw.setdefault(gw, []).insert(0, ("forte", ev))
+    # app instalado que ficou sem nenhuma forma de pagamento no checkout (ex.: Asaas com o Nuvem Pago fazendo cartão
+    # e Pix): a loja mostra a aba dele na janela de parcelas, mas quem cobra é o Nuvem Pago → só "selo"
+    so_aba = [gw for gw in cedidos if gw in S.GATEWAYS and gw not in ativos]
+    for gw in so_aba:
+        ev = res._gw.setdefault(gw, [])
+        ev[:] = [("media", f"instalado na loja (aba na janela de parcelas), mas no checkout {M.formas(cedidos[gw])} "
+                           "ficam com o Nuvem Pago: a Nuvemshop aceita um meio só por forma de pagamento")
+                 ] + [("fraca", e) for _, e in ev]
     for gw, ev in res._gw.items():
-        if gw in ativos or gw not in sujeitos or all(lvl == "fraca" for lvl, _ in ev):
+        if gw in ativos or gw in so_aba or gw not in sujeitos or all(lvl == "fraca" for lvl, _ in ev):
             continue
         ev[:] = [("fraca", aviso)] + [("fraca", e) for _, e in ev]
 

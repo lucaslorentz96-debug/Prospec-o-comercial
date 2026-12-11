@@ -246,7 +246,9 @@ def _legenda_comum(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple
         ("pix / cartao_credito / cartao_debito / boleto",
          "Qual gateway faz cada meio de pagamento. Sem marca = visto na própria loja (formas ativas no checkout "
          "do WooCommerce, janela de parcelas da Nuvemshop, tabela \"Formas de pagamento\" e selos \"Pix - Vindi\" "
-         "da Tray). "
+         "da Tray). Na Nuvemshop, o checkout aceita um gateway só por forma de pagamento e o Nuvem Pago fica com "
+         "as dele: os outros apps instalados ficam com o que sobra (ex.: Nuvem Pago no cartão e no Pix, Asaas só no "
+         "boleto) ou aparecem como opção externa. "
          "(checkout) = o cliente é levado à página do gateway e escolhe lá (cartão, Pix ou boleto). "
          "(provável) = deduzido (ex.: o site cita a Rede e a Rede é adquirente de cartão). Vazio = o site não mostra."),
         ("cartao_parcelado",

@@ -262,6 +262,47 @@ def nuvemshop(soup, html: str) -> tuple[list[tuple[str, str, int]], dict, dict] 
     return out, parcelas, por_aba
 
 
+# A janela de parcelas da Nuvemshop mostra uma aba para cada app de pagamento instalado (Nuvem Pago, ASAAS…), com
+# tudo o que o app sabe fazer. Mas o checkout transparente da Nuvemshop aceita UM meio por forma de pagamento
+# (cartão, débito, boleto, Pix), e o Nuvem Pago, da própria Nuvemshop, fica com as formas que ele faz. Os outros
+# apps ficam com o que sobra; nas formas do Nuvem Pago, aparecem só como opção externa ("checkout padrão": o cliente
+# vai para o site do gateway). O app que só funciona transparente (Asaas) nem aparece nessas formas.
+# Ex.: loja com Nuvem Pago (cartão e Pix) e Asaas (boleto, cartão e Pix): no checkout, o Asaas só faz o boleto.
+UMA_POR_FORMA = ("cartao_credito", "cartao_debito", "boleto", "pix")
+SO_TRANSPARENTE = {"Asaas"}
+NOMES_FORMAS = {"cartao_credito": "cartão", "cartao_debito": "débito", "boleto": "boleto", "pix": "Pix"}
+
+
+def formas(meios: list[str]) -> str:
+    """['cartao_credito', 'pix'] → 'cartão e Pix'."""
+    nomes = [NOMES_FORMAS.get(m, m.replace("_", " ")) for m in meios]
+    return " e ".join([", ".join(nomes[:-1]), nomes[-1]] if len(nomes) > 1 else nomes)
+
+
+def nuvem_pago_primeiro(res) -> dict[str, list[str]]:
+    """Aplica a regra acima no que foi visto na Nuvemshop. Devolve {gateway: [formas que ficam com o Nuvem Pago]}."""
+    do_np = [m for m in res._nuvem.get("Nuvem Pago", []) if m in UMA_POR_FORMA]
+    cedidos: dict[str, list[str]] = {}
+    for gw, ms in list(res._nuvem.items()) if do_np else []:
+        if gw in ("Nuvem Pago", "Personalizado") or gw in PARCELADORES:
+            continue
+        tirar = [m for m in ms if m in do_np]
+        if not tirar:
+            continue
+        cedidos[gw] = tirar
+        for m in tirar:
+            d = res._meios.get(m, {})
+            if gw in d and gw in SO_TRANSPARENTE:
+                del d[gw]
+            elif gw in d:
+                d[gw] = min(d[gw], CHECKOUT)  # opção externa: o cliente paga no site do gateway
+        if gw in SO_TRANSPARENTE:
+            res._nuvem[gw] = [m for m in ms if m not in do_np]
+            if "cartao_credito" in tirar:
+                res._parcelas.pop(gw, None)
+    return cedidos
+
+
 # ---------------------------------------------------------------------------
 # 3) Selos "Meio - Gateway" (Tray e temas que seguem o mesmo padrão)
 # ---------------------------------------------------------------------------

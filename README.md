@@ -214,7 +214,13 @@ Cada meio tem sua coluna: `pix`, `cartao_credito`, `cartao_parcelado`, `cartao_d
 
 - **sem marca** = visto na própria loja:
   - WooCommerce: formas de pagamento ativas no checkout (ex.: `rede_credit`, `woo-mercado-pago-pix`);
-  - Nuvemshop: a janela "meios de pagamento" da página de produto, com uma aba por gateway;
+  - Nuvemshop: a janela "meios de pagamento" da página de produto, com uma aba por gateway. Atenção: a janela
+    mostra **tudo** o que cada app instalado sabe fazer, mas o checkout da Nuvemshop aceita **um gateway só por
+    forma de pagamento** (cartão, Pix, boleto), e o **Nuvem Pago fica com as formas que ele faz**. Os outros ficam
+    com o que sobra ou aparecem como opção externa, "(checkout)". O Asaas, que só funciona dentro da loja, nem
+    aparece nessas formas. Exemplo real (tjatacadao.com.br): a janela tem as abas Nuvem Pago (cartão e Pix) e
+    ASAAS (boleto, cartão e Pix); no checkout, cartão e Pix são do Nuvem Pago e só o **boleto** é do Asaas. A
+    planilha mostra assim, e um app que fica sem nenhuma forma de pagamento sai como "selo";
   - Tray: a tabela "Formas de pagamento" do produto e os selos "Pix - Vindi", "Cartão de Crédito - Mercado Pago".
 - **(checkout)** = o cliente vai para a página do gateway e escolhe lá (ex.: Checkout Pro do Mercado Pago).
 - **(provável)** = deduzido. Exemplos: o site diz "Pix via Mercado Pago"; a Rede aparece no site e é adquirente

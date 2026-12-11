@@ -158,6 +158,48 @@ def test_janela_de_parcelas_da_nuvemshop():
     assert "iPag (confirmado)" in res.gateways and "Stone (confirmado)" in res.gateways
 
 
+def _janela_nuvemshop(abas: dict[str, list[str]], parcelas: dict[str, int]) -> str:
+    """Janela de parcelas da Nuvemshop: {nome da aba: [métodos]} e {nome da aba: nº de parcelas}."""
+    import json
+    import re
+
+    slug = lambda t: re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")  # noqa: E731
+    lis = "".join(f'<li class="js-installments-gw-tab tab" data-code="{a}">{a}</li>' for a in abas)
+    panes = "".join(f'<div id="installment_{slug(a)}" class="js-gw-tab-pane">'
+                    + "".join(f'<div class="js-payment-method-title js-payment-method-title-{m}">{m}</div>' for m in ms)
+                    + "</div>" for a, ms in abas.items())
+    dados = {a: {str(i): {"without_interests": True} for i in range(1, n + 1)} for a, n in parcelas.items()}
+    return (f'<div id="installments-modal"><ul>{lis}</ul>{panes}</div><script>var v = '
+            + json.dumps({"installments_data": json.dumps(dados)}) + ";</script>")
+
+
+def test_nuvemshop_um_gateway_por_forma_de_pagamento():
+    # caso tjatacadao: a janela mostra as abas Nuvem Pago (cartão e Pix) e ASAAS (boleto, cartão e Pix), mas o
+    # checkout da Nuvemshop aceita um meio só por forma de pagamento: cartão e Pix ficam com o Nuvem Pago
+    html = _janela_nuvemshop({"Nuvem Pago": ["credit_card", "pix"], "ASAAS": ["boleto", "credit_card", "pix"],
+                              "Personalizado": ["cash"]}, {"Nuvem Pago": 12, "ASAAS": 3})
+    res = _meios([html])
+    assert res.cartao_credito == "Nuvem Pago" and res.pix == "Nuvem Pago" and res.boleto == "Asaas"
+    assert res.cartao_parcelado == "Nuvem Pago — até 12x sem juros"
+    assert "Asaas (confirmado)" in res.gateways  # o boleto é do Asaas
+    assert "cartão e Pix ficam com o Nuvem Pago" in " ".join(e for _, e in res._gw["Asaas"])
+    # Asaas só com cartão e Pix: no checkout ele não aparece → só a aba na janela ("selo")
+    res = _meios([_janela_nuvemshop({"Nuvem Pago": ["credit_card", "pix"], "ASAAS": ["credit_card", "pix"]},
+                                    {"Nuvem Pago": 12, "ASAAS": 3})])
+    assert "Asaas (selo)" in res.gateways and "Asaas" not in res.cartao_credito + res.pix
+    # Mercado Pago tem checkout padrão: nas formas do Nuvem Pago, aparece como opção externa
+    res = _meios([_janela_nuvemshop({"Nuvem Pago": ["credit_card", "pix"],
+                                     "Mercado Pago": ["credit_card", "pix", "boleto"]}, {"Nuvem Pago": 6})])
+    assert res.cartao_credito == "Nuvem Pago; Mercado Pago (checkout)" and res.boleto == "Mercado Pago"
+    assert "Mercado Pago (confirmado)" in res.gateways
+    # sem Nuvem Pago, cada aba vale como antes
+    res = _meios([_janela_nuvemshop({"ASAAS": ["boleto", "credit_card", "pix"]}, {"ASAAS": 3})])
+    assert res.cartao_credito == "Asaas" and res.pix == "Asaas" and res.boleto == "Asaas"
+    # tema que mostra as abas sem os meios dentro (caso epic3dprint): a aba já prova que o app está ativo
+    res = _meios([_janela_nuvemshop({"Nuvem Pago": [], "PayPal": []}, {})])
+    assert "Nuvem Pago (confirmado)" in res.gateways and "PayPal (confirmado)" in res.gateways
+
+
 def test_logo_do_nuvem_pago_no_cabecalho_nao_conta():
     # a Nuvemshop põe esse <meta> em todas as lojas, até nas que usam Stone ou Mercado Pago
     res = _meios(['<meta name="nuvempay-logo" content="//d26.cloudfront.net/logos/payment/nuvempago@2x.png" />'])
