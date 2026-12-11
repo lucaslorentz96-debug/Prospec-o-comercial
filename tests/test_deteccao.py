@@ -939,12 +939,13 @@ def test_modulo_magento_do_gateway_e_instalado():
     # caso real (vários Magento): o módulo da Pagaleve ligado põe a rota dele na configuração de seções
     html = ('<script type="text/x-magento-init">{"*":{"Magento_Customer/js/section-config":{"sections":'
             '{"stores\\/store\\/switch":["*"],"paypal\\/express\\/placeorder":["cart"],"pagaleve\\/checkout\\/approve"'
-            ':["cart"]},"clientSideSections":["cart-data"]}}}'
+            ':["cart"],"paymentservicespaypal\\/smartbuttons\\/placeorder":["cart"]},"clientSideSections":["cart-data"]}}}'
             '</script>')
     res = _gateways(html, "Pagaleve (Pix parcelado)")
     assert (res.gateways, res.usa_alvo) == ("Pagaleve (Pix parcelado) (instalado)", "instalado")
     assert res.evidencia_alvo.startswith("módulo Magento do gateway no site (rota pagaleve/checkout/approve)")
-    # o módulo do PayPal vem em todo Magento (rota paypal/express/…): não diz nada
+    # os módulos do PayPal que vêm com o Magento (paypal/express/…, e o Adobe Payment Services em
+    # paymentservicespaypal/…, achado em 7 lojas sem nenhum outro sinal do PayPal) não dizem nada
 
 
 def test_vitrine_da_nuvemshop_mostra_o_gateway_ativo():

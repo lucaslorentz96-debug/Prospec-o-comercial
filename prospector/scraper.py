@@ -555,7 +555,9 @@ def _tecnico(low: str) -> tuple[str, str]:
 
 _MAGENTO_SECOES = re.compile(r'"sections"\s*:\s*\{')
 _MAGENTO_ROTA = re.compile(r'"([a-z0-9_]+(?:/[a-z0-9_]+)+)"\s*:\s*\[')
-_MAGENTO_NUCLEO = {"paypal", "braintree"}  # módulos que já vêm em todo Magento, usados ou não
+# módulos que já vêm com o Magento, usados ou não: PayPal, Braintree e o Adobe Payment Services
+# ("paymentservicespaypal", vem no Magento 2.4 e não atende o Brasil)
+_MAGENTO_NUCLEO = {"paypal", "braintree", "paymentservicespaypal"}
 
 
 def _rotas_magento(low: str) -> list[str]:

@@ -199,7 +199,8 @@ reais davam "confirmado" antes e hoje não contam:
 - modelos de página guardados como texto: uma plataforma traz no código de toda loja o modelo de pagamento de cada
   gateway (PayPal, Mercado Pago, Pagar.me…), use ou não;
 - a lista de ícones do rodapé (ex.: VTEX): é selo, não configuração;
-- o módulo do PayPal que já vem em todo Magento;
+- os módulos de pagamento que já vêm com o Magento (o do PayPal e o Adobe Payment Services, que também é do
+  PayPal);
 - o nome dentro de imagem ou fonte embutida (base64), em textos, traduções e rotas do tema, e o nome da própria loja
   (rollingstone.com.br não é a Stone);
 - link para a página comercial ou de documentação do gateway (ex.: `cielo.com.br/e-commerce/`) e logo hospedado no
@@ -296,10 +297,16 @@ instalados: aparecem como "provável" quando a lista de formas ativas mostra que
 | `resultados/exemplo_monitor_todos_gateways.xlsx` | exemplo da busca por produto: lojas que vendem monitor, uma aba para cada gateway (busca com `-` para tirar monitor de pressão, cardíaco, de áudio, de bebê…; a lista completa está na Legenda) |
 | `resultados/lojas_wbuy.txt` | lojas na plataforma Wbuy para conferir no navegador |
 
-Essas planilhas são de **antes dos três níveis**: nelas, "confirmado" ainda inclui o selo. Numa releitura de 204
-dessas lojas com a regra nova, dos 212 gateways "confirmados", 70% continuaram confirmados, 22% eram só selo e 8%
-eram só citação (lista na política de privacidade, ícones no CSS da plataforma, link para o site do gateway,
-Shopify Payments desligado) ou a loja mudou. Para ter os três níveis, releia as lojas.
+Essas planilhas são de **antes dos níveis de certeza**: nelas, "confirmado" ainda inclui o selo e o script. Numa
+releitura de 204 dessas lojas com três níveis, dos 212 gateways "confirmados", 70% continuaram confirmados, 22% eram
+só selo e 8% eram só citação (lista na política de privacidade, ícones no CSS da plataforma, link para o site do
+gateway, Shopify Payments desligado) ou a loja mudou. Depois, numa releitura de 470 lojas com os quatro níveis, dos
+450 gateways que os três níveis chamavam de "confirmado": 62% continuaram confirmados (o gateway está na lista de
+formas de pagamento da loja), 14% passaram a "instalado" (script, plugin ou módulo carregado, sem prova de que
+cobra), 5% a "provável", 1% a "selo", e 18% sumiram por serem falsos positivos (listas de domínios do OpenCart e do
+Matomo, pré-conexão da Yampi, modelos HTML da plataforma, texto em base64, logo). Outros 8 passaram a confirmados
+(ícones de pagamento da Tray, vitrine da Nuvemshop, configuração da VTEX). Para ter os quatro níveis, releia as
+lojas.
 
 Nessas varreduras apareceram 26 gateways. Lojas por gateway (confirmado + provável): Mercado Pago 1.704,
 Nuvem Pago 1.498, Vindi/Yapay 1.021, PagSeguro/PagBank 421, Pagar.me 379, PayPal 294, Appmax 139, Pagaleve 139,
