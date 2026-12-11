@@ -95,15 +95,33 @@ def _slug(texto: str) -> str:
 
 
 def pedir_produto() -> Produto:
-    print("\nDigite o produto que a loja precisa vender. Exemplos: monitor | whey | cadeira gamer")
+    print("\nDigite o produto que a loja precisa vender. Exemplos: monitor | whey | cadeira gamer | filamento PLA")
     print("Para mais de um, separe por vírgula: monitor, notebook")
     print("Para tirar outro sentido da palavra, use - na frente: monitor -pressao -cardiaco")
     while True:
         txt = perguntar("Produto")
         try:
-            return Produto(txt)
+            produto = Produto(txt)
         except ValueError:
             print("  Digite pelo menos uma palavra.")
+            continue
+        if produto.medidas:
+            print(f"  Procuro lojas que vendem \"{produto.nome}\". As medidas ({', '.join(produto.medidas)}) não são "
+                  "exigidas:")
+            print("  cada loja escreve de um jeito (1.75mm, 1,75 mm) ou nem põe a medida no nome do produto.")
+        return produto
+
+
+def pedir_nomes_de_site(produto: Produto) -> str:
+    """Outras palavras do nome dos sites que vendem o produto ("3d" para filamento): esses sites vêm primeiro."""
+    if produto.no_dominio:
+        quais = " ou ".join(f'"{w}"' for w in produto.no_dominio)
+        print(f"\nSites com {quais} no nome são verificados primeiro.")
+    print("As lojas desse produto costumam ter outra palavra no NOME do site? Esses sites também vêm primeiro.")
+    print("Ex.: filamento → 3d | whey → suplementos, nutri | ração → pet. O produto continua conferido em cada loja.")
+    txt = perguntar("Palavras do nome dos sites, separadas por vírgula. Só Enter = nenhuma")
+    produto.usar_nomes_de_site(txt)
+    return ", ".join(produto.nomes_site)
 
 
 def escolher_gateway() -> str:
@@ -304,8 +322,10 @@ def main():
         return
     produto: Produto | None = None
     nicho: str | None = None
+    nomes_site = ""
     if modo == modos[0]:
         produto = pedir_produto()
+        nomes_site = pedir_nomes_de_site(produto)
     elif modo == modos[1]:
         nicho = escolher("Qual nicho de lojas?", list(NICHOS), padrao=1, livre="Outro (digitar minhas palavras-chave)")
         if not nicho:
@@ -345,6 +365,8 @@ def main():
         print("\nBaixando a lista de sites mais acessados no Brasil (1-2 min na primeira vez)…")
         matcher = produto or (NichoMatcher.from_arg(nicho) if nicho else None)
         c0, c1, c2 = discover.crux_camadas("br", None, matcher, amplo=amplo)
+        if produto and produto.nomes_site:  # o produto no nome ("filamento") antes das outras palavras ("3d")
+            c0.sort(key=lambda d: not produto.match_domain(d, so_produto=True))
         conhecidas, c0, c1, c2 = _sem_repetidos([conhecidas, c0, c1, c2])
         # já lidos (últimos 6 meses) sem o gateway escolhido, ou que não são loja: ficam para o fim da fila
         c0, c1, c2, fim = _lidos_no_fim([c0, c1, c2], discover.ja_lidos(None if todos else alvo))
@@ -354,7 +376,9 @@ def main():
             quem = f"usam {alvo}" if not todos else "têm gateway identificado"
             print(f"  {len(conhecidas):>7} lojas que já {quem} (de varreduras anteriores): vêm primeiro")
         if produto:
-            print(f"  {len(c0):>7} sites com \"{produto.nome}\" no nome")
+            nomes = [f'"{w}"' for w in produto.no_dominio + produto.nomes_site] or [f'"{produto.nome}"']
+            quais = ", ".join(nomes[:-1]) + f" ou {nomes[-1]}" if len(nomes) > 1 else nomes[0]
+            print(f"  {len(c0):>7} sites com {quais} no nome")
             print(f"  {len(c1):>7} lojas e distribuidoras em geral (o produto é conferido em cada loja)")
         elif nicho:
             print(f"  {len(c0):>7} sites com o nicho no nome")
@@ -395,6 +419,8 @@ def main():
         args_planilha += ["--nicho", nicho]
     if produto:
         args_planilha += ["--produto", produto.texto]
+    if nomes_site:
+        args_planilha += ["--nomes-site", nomes_site]
 
     def atualizar_planilha():
         try:

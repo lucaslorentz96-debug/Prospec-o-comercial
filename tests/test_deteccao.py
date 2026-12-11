@@ -380,6 +380,128 @@ def test_produto_com_palavras_para_excluir():
         Produto("-pressao")
 
 
+def test_produto_com_medidas_e_virgula_decimal():
+    # a vírgula de "1,75" não separa produtos; as medidas não são exigidas (cada loja escreve de um jeito)
+    p = Produto("filamento PLA 1,75mm 1kg")
+    assert p.texto == "filamento PLA 1,75mm 1kg" and p.termos == ["filamento PLA 1,75mm 1kg"]
+    assert p.nome == "filamento PLA" and p.buscas == ["filamento PLA"] and p.medidas == ["1,75mm", "1kg"]
+    assert Produto(p.texto).texto == p.texto
+    for nome in ("Filamento PLA 1,75mm 1kg Preto", "Filamento PLA Basic 1.75mm 1kg", "Filamento 3D PLA 1,75 mm 1 kg",
+                 "/produto/filamento-pla-175mm-1kg-branco", "Filamento PLA Preto - 1kg", "PLA Filament 1.75mm 1kg",
+                 "/categoria/filamentos/pla/", "Filamento para impressora 3D PLA+"):
+        assert p.principal(nome), nome
+    for nome in ("Filamento ABS 1,75mm 1kg", "Filamento PETG 1kg", "Suporte para filamento PLA", "Placa 1,75mm 1kg",
+                 "Secador de Filamento PLA"):
+        assert not p.principal(nome), nome
+    # os sites com "filamento" no nome vêm primeiro na lista
+    assert p.no_dominio == ["filamento"]
+    for dom in ("filamentos3dbrasil.com.br", "centraldofilamento.com.br", "kryptonfilamentos.com.br"):
+        assert p.match_domain(dom), dom
+    assert not p.match_domain("planetaplay.com.br")
+    assert Produto("monitor, notebook").termos == ["monitor", "notebook"]
+    assert Produto("tv 50 polegadas, monitor 24\"").nome == "tv, monitor"
+
+
+def test_produto_palavras_principais_em_qualquer_ordem():
+    p = Produto("cama de casal, iphone 15, vitamina c")
+    assert p.buscas == ["cama casal", "iphone 15", "vitamina c"] and p.medidas == []
+    for nome in ("Cama Box Casal Queen", "Cama de Casal", "/casal/cama-box", "iPhone 15 Pro 128GB", "/vitamina-c-1000mg"):
+        assert p.principal(nome), nome
+    for nome in ("Cama de solteiro", "iPhone 13 com tela 15", "Vitamina D3", "Casal de pássaros"):
+        assert not p.principal(nome), nome
+
+
+def test_busca_da_loja_usa_so_as_palavras_principais():
+    pedidos = []
+
+    class Woo:
+        status_code = 200
+
+        def json(self):
+            return [{"name": "Filamento PLA Silk 1.75mm 1kg", "permalink": "https://loja.com.br/p/filamento-pla-silk/"},
+                    {"name": "Bico 0,4mm para filamento PLA", "permalink": "https://loja.com.br/p/bico/"}]
+
+    class F:
+        robots = {}
+
+        def get(self, url, max_bytes=0):
+            pedidos.append(url)
+            return Woo()
+
+    achados = P.busca_woocommerce(F(), "https://loja.com.br", Produto("filamento PLA 1,75mm 1kg"))
+    assert pedidos == ["https://loja.com.br/wp-json/wc/store/v1/products?search=filamento%20PLA&per_page=20"]
+    assert achados == [("Filamento PLA Silk 1.75mm 1kg", "https://loja.com.br/p/filamento-pla-silk/")]
+
+
+def test_woocommerce_sem_produto_nenhum_nao_vira_nao_vende():
+    class Lista:
+        status_code = 200
+
+        def __init__(self, dados):
+            self.dados = dados
+
+        def json(self):
+            return self.dados
+
+    class F:
+        robots = {}
+
+        def __init__(self, catalogo):
+            self.catalogo = catalogo
+
+        def get(self, url, max_bytes=0):
+            return Lista([] if "search=" in url else self.catalogo)
+
+    prod = Produto("filamento PLA")
+    # WooCommerce instalado sem produto nenhum (o catálogo é uma página comum): não dá para dizer que não vende
+    assert P.busca_woocommerce(F([]), "https://loja.com.br", prod) is None
+    # loja com produtos, mas nenhum com esse nome: aí sim, não vende
+    assert P.busca_woocommerce(F([{"name": "Resina 3D", "permalink": "https://loja.com.br/p/resina/"}]),
+                               "https://loja.com.br", prod) == []
+
+
+def test_caixa_de_busca_que_nao_repete_a_busca_nao_conta():
+    class Pagina:
+        status_code = 200
+
+        def __init__(self, html):
+            self.content, self.url = html.encode(), ""
+
+    class F:
+        robots = {}
+
+        def __init__(self, html):
+            self.html = html
+
+        def get(self, url, max_bytes=0):
+            return Pagina(self.html)
+
+    form = ("https://loja.com.br/", "nome", [])
+    prod = Produto("filamento PLA")
+    # formulário de contato com campo "nome": a resposta é a página inicial de novo, não um resultado de busca
+    inicial = '<html><body><a href="/filamentos">Filamentos</a><form><input name="nome"></form></body></html>'
+    assert P.na_busca(F(inicial), form, prod) is None
+    resultado = ('<html><body><h1>Resultados para "filamento PLA"</h1>'
+                 '<a href="/produto/filamento-pla-preto">Filamento PLA Preto 1kg</a></body></html>')
+    assert P.na_busca(F(resultado), form, prod) == [("Filamento PLA Preto 1kg",
+                                                       "https://loja.com.br/produto/filamento-pla-preto")]
+    vazio = '<html><body><p>Nenhum produto encontrado para filamento PLA</p></body></html>'
+    assert P.na_busca(F(vazio), form, prod) == []
+
+
+def test_palavras_do_nome_dos_sites_so_ordenam_a_lista():
+    p = Produto("filamento PLA").usar_nomes_de_site("3d, maker, pet")
+    assert p.nomes_site == ["3d", "maker", "pet"]
+    for dom in ("3dlab.com.br", "voolt3d.com.br", "maker3dshop.com.br", "www.3dfila.com.br", "makerstore.com.br",
+                "lojapet.com.br"):
+        assert p.match_domain(dom), dom
+    for dom in ("x83dk9.com", "28d3kfnf3d.com", "3d.com.br", "carpete.com.br", "planeta.com.br"):
+        assert not p.match_domain(dom), dom
+    assert p.match_domain("filamentos3dbrasil.com.br", so_produto=True) == ["filamento"]
+    assert not p.match_domain("3dlab.com.br", so_produto=True)
+    assert p.principal("Filamento PLA Branco") and not p.principal("Impressora 3D Maker")  # o produto não muda
+
+
 def test_endereco_que_responde_xml_nao_e_pagina():
     import requests
 

@@ -325,6 +325,8 @@ def main(argv=None) -> Path:
                     help="gateway em destaque (ex.: Rede) ou todos (padrão: uma aba para cada gateway + Resumo)")
     ap.add_argument("--nicho", help="nome do nicho pesquisado: separa as lojas do nicho das de outros nichos")
     ap.add_argument("--produto", help="palavra-chave do produto pesquisado (ex.: monitor): aba só com quem vende")
+    ap.add_argument("--nomes-site", help="outras palavras do nome dos sites desse produto (ex.: 3d): os sites "
+                                         "bloqueados com elas no nome entram em 'Verificar manualmente'")
     ap.add_argument("--plataformas-alvo", default="Wbuy,Tray,iSET,Webstore,Fastcommerce",
                     help="plataformas com integração nativa do alvo, destacadas em 'Verificar manualmente'")
     ap.add_argument("--so-alvo", action="store_true",
@@ -352,6 +354,8 @@ def main(argv=None) -> Path:
     plats = [p.strip() for p in a.plataformas_alvo.split(",") if p.strip()]
     na_plat = lambda r: any(p in r.get("plataforma", "") for p in plats)  # noqa: E731
     produto = Produto(a.produto) if a.produto else None
+    if produto is not None and a.nomes_site:
+        produto.usar_nomes_de_site(a.nomes_site)
 
     com_alvo = [r for r in rows if r.get("usa_alvo") in ("sim", "selo", "provavel")]
     abas: dict[str, list[dict]] = {}
@@ -474,6 +478,11 @@ def main(argv=None) -> Path:
     cabecalho(ws, ["Coluna / termo", "O que significa"])
     presentes = set(abas) | ({"Resumo"} if gw_da_aba else set())
     itens = legenda(a.alvo, a.nicho, plats, produto.nome if produto else None)
+    if produto is not None and produto.medidas:
+        itens.insert(0, ("Busca", f"\"{produto.texto}\": vale a loja que vende {produto.nome}. As medidas "
+                                  f"({', '.join(produto.medidas)}) não são exigidas no nome do produto, porque cada "
+                                  "loja escreve de um jeito (1.75mm, 1,75 mm) ou nem põe a medida no nome: confira "
+                                  "os exemplos na coluna produtos_achados."))
     if produto is not None and produto.fora:
         itens.insert(0, ("Busca", f"\"{produto.texto}\": as palavras com - na frente ({', '.join(produto.fora)}) "
                                   "tiram da busca os produtos que têm essas palavras no nome (outros sentidos)."))

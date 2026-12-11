@@ -13,19 +13,43 @@ Palavras: "monitor" também acha "monitores", "Monitor Gamer", "/monitor-lg-24-i
 separadas por vírgula ("monitor, cadeira gamer") valem qualquer uma delas. Itens PARA o produto não contam
 ("suporte para monitor", "bicicleta com monitor"), e palavras com "-" na frente tiram outros sentidos da palavra
 ("monitor -pressao -cardiaco" ignora "Monitor de Pressão" e "Monitor Cardíaco").
+
+Com várias palavras ("filamento PLA 1,75mm 1kg"): a vírgula entre números é decimal (não separa produtos); as
+palavras principais valem em qualquer ordem e com até 3 palavras no meio ("Filamento 3D PLA", "PLA Filamento");
+"de/para/com" não são exigidos ("cama de casal" acha "Cama Box Casal"); e medidas (1,75mm, 1kg, 500ml, 110v, 24")
+não são exigidas, porque cada loja escreve de um jeito ("1.75mm", "1,75 mm") ou nem põe a medida no nome.
 """
 from __future__ import annotations
 
 import gzip
 import html as htmlmod
+import itertools
 import re
 import unicodedata
 import zlib
-from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
+from urllib.parse import quote, quote_plus, unquote, urlencode, urljoin, urlparse
 
 import requests
 
 SEP = r"[^a-z0-9]{1,3}"  # entre palavras: espaço, hífen, sublinhado, barra…
+ENTRE = r"(?:[^a-z0-9]{1,3}[a-z0-9]+){0,3}[^a-z0-9]{1,3}"  # entre as palavras principais: até 3 outras palavras
+
+# Vírgula separa produtos ("monitor, notebook"), menos entre números ("1,75mm"); ponto e vírgula sempre separa.
+_SEPARA_ITENS = re.compile(r";|,(?!\d)|(?<!\d),")
+# Medidas: ajudam a descrever, mas não são exigidas no nome do produto.
+_UNIDADES = (r"mm|cm|m|km|metros?|mg|g|kg|gramas?|quilos?|kilos?|ml|l|lt|lts|litros?|w|kw|v|mah|gb|tb|mb|hz|"
+             r"pol|polegadas?|pcs?|pe[cç]as?|un|und|unid|unidades?|cx|caixas?")
+_MEDIDA = re.compile(rf"(?<![a-z0-9])\d+(?:[.,]\d+)?(?:\s?(?:{_UNIDADES})(?![a-z0-9])|\s?(?:\"|''|”))", re.I)
+# Palavras que só ligam as outras: "cama de casal" também é "Cama Box Casal", "capa para celular" é "Capa Celular".
+_LIGACAO = {"de", "da", "do", "das", "dos", "para", "pra", "com", "e", "ou", "em", "no", "na", "nos", "nas", "um",
+            "uma", "as", "os", "the", "of", "for", "and", "with"}
+# Comuns demais para escolher sites pelo nome do domínio (continuam valendo no nome do produto).
+_GENERICAS = {"original", "originais", "barato", "barata", "baratos", "baratas", "promocao", "promocoes", "oferta",
+              "ofertas", "online", "lojas", "comprar", "atacado", "varejo", "preco", "precos", "novos", "novas",
+              "usado", "usada", "usados", "usadas", "premium", "profissional", "qualidade", "melhor", "melhores",
+              "preto", "preta", "pretos", "pretas", "branco", "branca", "brancos", "brancas", "colorido", "colorida",
+              "importado", "importada", "nacional", "grande", "pequeno", "pequena", "unidade", "unidades", "pacote",
+              "modelo", "tamanho"}
 
 
 def fold(s: str) -> str:
@@ -67,6 +91,8 @@ def _variantes(w: str) -> str:
             pats.add(re.escape(b))
         else:
             pats.add(re.escape(b) + "s?")
+    if w.endswith("mento") and len(w) >= 8:  # nome em inglês na loja: filamento → "PLA Filament", instrumento
+        pats.add(re.escape(w[:-1]) + "s?")
     return "(?:" + "|".join(sorted(pats)) + ")"
 
 
@@ -88,32 +114,99 @@ _ANTES = re.compile(rf"(?:(?<![a-z0-9])(?:{_PREPOSICOES}|{_ACESSORIOS})(?:[^a-z0
                     rf"(?:[^a-z0-9]{{1,3}}(?:e|ou))?[^a-z0-9]{{1,3}}|(?<![a-z0-9])[cp]/[^a-z0-9]{{0,2}})$")
 
 
+def _blocos(palavras: list[str]) -> list[list[str]]:
+    """Agrupa número solto e letra solta com a palavra de antes: "iphone 15" e "vitamina c" ficam juntos."""
+    blocos: list[list[str]] = []
+    for w in palavras:
+        curta = w.isdigit() or len(w) == 1
+        if blocos and (curta or all(x.isdigit() or len(x) == 1 for x in blocos[-1])):
+            blocos[-1].append(w)
+        else:
+            blocos.append([w])
+    return blocos
+
+
+def _padrao_item(palavras: list[str]) -> str:
+    """As palavras principais de um produto, em qualquer ordem (até 4 blocos) e com até 3 palavras no meio."""
+    pats = [SEP.join(_variantes(p) for p in b) for b in _blocos(palavras)]
+    if len(pats) == 1:
+        return pats[0]
+    ordens = itertools.permutations(pats) if len(pats) <= 4 else [pats]
+    return "(?:" + "|".join(ENTRE.join(o) for o in ordens) + ")"
+
+
+def _raizes_dominio(w: str) -> set[str]:
+    """Como a palavra aparece no nome de um site, também no plural: colchao → colcho (colchoes), animal → animai."""
+    out = {w}
+    if w.endswith("ao"):
+        out.add(w[:-2] + "o")
+    elif w[-2:] in ("al", "el", "ol", "ul"):
+        out.add(w[:-1] + "i")
+    elif w.endswith("m"):
+        out.add(w[:-1] + "n")
+    return {r for r in out if len(r) >= 5}
+
+
 class Produto:
     """Palavras-chave do produto. Ex.: Produto("monitor, cadeira gamer") ou Produto("monitor -pressao")."""
 
     def __init__(self, termos: str):
         termos = re.sub(r"(^|\s)-\s+(?=\w)", r"\1-", termos or "")  # "monitor - pressao" = "monitor -pressao"
-        self.texto = ", ".join(re.sub(r"\s+", " ", t).strip() for t in re.split(r"[,;]", termos) if t.strip())
-        self.termos, fora = [], []
-        for t in self.texto.split(","):
+        itens = [re.sub(r"\s+", " ", t).strip() for t in _SEPARA_ITENS.split(termos)]
+        itens = [t for t in itens if t]
+        self.texto = ", ".join(itens)  # o que foi digitado (volta igual: Produto(p.texto) é o mesmo produto)
+        self.termos: list[str] = []  # cada produto, como digitado, sem as palavras com "-"
+        self.buscas: list[str] = []  # o que digitar na busca da loja: só as palavras principais ("filamento PLA")
+        self.medidas: list[str] = []  # medidas que não são exigidas no nome do produto ("1,75mm", "1kg")
+        nomes, partes, fora, dom, legiveis = [], [], [], set(), []
+        for t in itens:
             positivas = [w for w in t.split() if not w.startswith("-")]
             fora += [w[1:] for w in t.split() if w.startswith("-") and len(w) > 1]
-            if positivas:
-                self.termos.append(" ".join(positivas))
-        self.nome = ", ".join(self.termos)  # para abas e mensagens: "monitor" (sem as palavras com "-")
-        partes = []
-        for t in self.termos:
-            palavras = re.findall(r"[a-z0-9]+", fold(t))
-            if palavras:
-                partes.append(SEP.join(_variantes(p) for p in palavras))
+            if not positivas:
+                continue
+            termo = " ".join(positivas)
+            self.termos.append(termo)
+            medidas = [re.sub(r"\s+", " ", m.group(0)) for m in _MEDIDA.finditer(termo)]
+            nome = re.sub(r"\s+", " ", _MEDIDA.sub(" ", termo)).strip(" ,.-/") if medidas else termo
+            if not re.search(r"[a-z0-9]", fold(nome)):
+                nome, medidas = termo, []  # só medidas ("1kg"): valem como palavras
+            self.medidas += [m for m in medidas if m not in self.medidas]
+            nomes.append(nome)
+            principais = [w for w in nome.split() if fold(w).strip(".,;:/") not in _LIGACAO] or nome.split()
+            self.buscas.append(" ".join(principais))
+            palavras = [p for w in principais for p in re.findall(r"[a-z0-9]+", fold(w))]
+            if not palavras:
+                continue
+            partes.append(_padrao_item(palavras))
+            # sites com o produto no nome do domínio vêm primeiro: "filamentos3d…" para "filamento PLA"
+            junto = "".join(palavras)
+            soltas = [w for w in palavras if len(w) >= 5 and w.isalpha() and w not in _GENERICAS]
+            if len(junto) >= 4:
+                dom.add(junto)
+            for w in soltas:
+                dom |= _raizes_dominio(w)
+            legiveis += soltas or ([junto] if len(junto) >= 4 else [])
         if not partes:
             raise ValueError("palavra-chave vazia")
+        self.nome = ", ".join(nomes)  # para abas e mensagens: "filamento PLA" (sem medidas e palavras com "-")
         self.rx = re.compile(r"(?<![a-z0-9])(?:" + "|".join(partes) + r")(?![a-z0-9])")
         palavras_fora = sorted({w for f in fora for w in re.findall(r"[a-z0-9]+", fold(f))})
         self.fora = palavras_fora
         self.rx_fora = (re.compile(r"(?<![a-z0-9])(?:" + "|".join(_variantes_fora(w) for w in palavras_fora)
                                    + r")(?![a-z0-9])") if palavras_fora else None)
-        self.dom_termos = sorted({"".join(re.findall(r"[a-z0-9]+", fold(t))) for t in self.termos} - {""})
+        self.dom_termos = sorted(dom)
+        # para as mensagens: 'sites com "filamento" no nome'
+        self.no_dominio = list(dict.fromkeys(legiveis))
+        self.nomes_site: list[str] = []  # outras palavras do nome dos sites (ex.: "3d"): só ordenam a lista
+
+    def usar_nomes_de_site(self, texto: str) -> "Produto":
+        """Palavras que costumam estar no nome dos sites que vendem o produto ("3d", "maker" para filamento).
+
+        Só mudam a ordem da lista de sites (esses vêm primeiro); o produto continua conferido em cada loja.
+        """
+        palavras = ("".join(re.findall(r"[a-z0-9]+", fold(w))) for w in re.split(r"[\s,;]+", texto or ""))
+        self.nomes_site = list(dict.fromkeys(w for w in palavras if len(w) >= 2))
+        return self
 
     def __repr__(self) -> str:
         return f"Produto({self.texto!r})"
@@ -135,10 +228,29 @@ class Produto:
     def conta(self, s: str) -> int:
         return len(self.rx.findall(fold(s))) if s else 0
 
-    def match_domain(self, dominio: str) -> list[str]:
+    def match_domain(self, dominio: str, so_produto: bool = False) -> list[str]:
         """Para ordenar a lista de sites: 'lojademonitores.com.br' vem antes."""
         d = fold(dominio).replace("-", "")
-        return [t for t in self.dom_termos if len(t) >= 4 and t in d]
+        achados = [t for t in self.dom_termos if len(t) >= 4 and t in d]
+        if self.nomes_site and not so_produto:
+            rotulos = [r for r in d.split(".")[:-1] if r != "www"]
+            achados += [w for w in self.nomes_site
+                        if (w in d if len(w) >= 4 else any(_curta_no_nome(w, r) for r in rotulos))]
+        return achados
+
+
+def _curta_no_nome(w: str, rotulo: str) -> bool:
+    """Palavra curta no nome do site, sem pegar pedaço de outra palavra ou de letras aleatórias.
+
+    Com número ("3d"): encostada só em letras — '3dlab', 'maker3dshop', 'voolt3d', mas não 'x83dk9'.
+    Só letras ("pet"): no começo ou no fim — 'petshop', 'lojapet'.
+    """
+    if w not in rotulo:
+        return False
+    if any(c.isdigit() for c in w):
+        resto = rotulo.replace(w, "", 1)
+        return len(resto) >= 2 and resto.isalpha()
+    return rotulo.isalpha() and len(rotulo) >= len(w) + 3 and (rotulo.startswith(w) or rotulo.endswith(w))
 
 
 def nome_do_endereco(url: str) -> str:
@@ -232,17 +344,13 @@ def no_texto(texto: str, prod: Produto, res) -> None:
 def busca_woocommerce(f, base: str, prod: Produto) -> list[tuple[str, str]] | None:
     """None = a API não respondeu; [] = respondeu e nenhum produto tem a palavra no nome."""
     achados: list[tuple[str, str]] = []
-    respondeu = False
-    for termo in prod.termos[:3]:
-        url = f"{base}/wp-json/wc/store/v1/products?search={quote(termo)}&per_page=20"
-        try:
-            r = f.get(url, max_bytes=2_000_000)
-            dados = r.json() if r.status_code == 200 else None
-        except (PermissionError, requests.RequestException, ValueError):
-            continue
-        if not isinstance(dados, list):
+    respondeu = veio_produto = False
+    for termo in prod.buscas[:3]:  # só as palavras principais: "filamento PLA" (a medida varia de loja para loja)
+        dados = _woo_produtos(f, f"{base}/wp-json/wc/store/v1/products?search={quote(termo)}&per_page=20")
+        if dados is None:
             continue
         respondeu = True
+        veio_produto = veio_produto or bool(dados)
         for p in dados:
             if not isinstance(p, dict):
                 continue
@@ -250,7 +358,18 @@ def busca_woocommerce(f, base: str, prod: Produto) -> list[tuple[str, str]] | No
             link = str(p.get("permalink") or "")
             if prod.principal(f"{nome} {unquote(urlparse(link).path)}") and link not in {u for _, u in achados}:
                 achados.append((nome[:80] or nome_do_endereco(link), link))
+    if respondeu and not veio_produto and not _woo_produtos(f, f"{base}/wp-json/wc/store/v1/products?per_page=1"):
+        return None  # a loja não tem produto nenhum no WooCommerce (catálogo numa página comum): não dá para dizer
     return achados if respondeu else None
+
+
+def _woo_produtos(f, url: str) -> list | None:
+    try:
+        r = f.get(url, max_bytes=2_000_000)
+        dados = r.json() if r.status_code == 200 else None
+    except (PermissionError, requests.RequestException, ValueError):
+        return None
+    return dados if isinstance(dados, list) else None
 
 
 # ---------------------------------------------------------------- 3) mapa do site (sitemap)
@@ -365,7 +484,7 @@ def na_busca(f, form, prod: Produto) -> list[tuple[str, str]] | None:
     acao, campo, extras = form
     achados: list[tuple[str, str]] = []
     respondeu = False
-    for termo in prod.termos[:2]:
+    for termo in prod.buscas[:2]:
         params = dict(extras)
         params[campo] = termo
         url = acao + ("&" if "?" in acao else "?") + urlencode(params)
@@ -375,9 +494,19 @@ def na_busca(f, form, prod: Produto) -> list[tuple[str, str]] | None:
             return None
         if r.status_code >= 400:
             continue
+        corpo = _decodifica(r)
+        if not _repete_a_busca(corpo, termo):
+            continue  # não é página de resultado (formulário de contato, busca feita por JavaScript): não conta
         respondeu = True
-        achados += _links(BeautifulSoup(_decodifica(r), "lxml"), getattr(r, "url", url) or url, prod, achados, 10)
+        achados += _links(BeautifulSoup(corpo, "lxml"), getattr(r, "url", url) or url, prod, achados, 10)
     return achados if respondeu else None
+
+
+def _repete_a_busca(corpo: str, termo: str) -> bool:
+    """A página de resultado repete o que foi buscado: "Resultados para filamento PLA", no campo ou nos links."""
+    t = fold(termo)
+    c = fold(htmlmod.unescape(corpo))
+    return t in c or quote_plus(t) in c or quote(t) in c
 
 
 # ---------------------------------------------------------------- decisão
@@ -414,14 +543,15 @@ def verificar(f, res, prod: Produto, profundo: bool = False) -> None:
         res.vende_produto = "sim"
         res.produtos_achados = _formata(sm[0], "no mapa do site")
         return
+    pequeno = sm is not None and sm[1] < 10  # mapa do site com meia dúzia de páginas: não é o catálogo da loja
     busca = None
-    if res._busca_form and (sm is None or not sm[2]):  # sem mapa do site, ou mapa conferido só em parte
+    if res._busca_form and (sm is None or not sm[2] or pequeno):  # sem mapa do site, ou mapa conferido só em parte
         busca = na_busca(f, res._busca_form, prod)
         if busca:
             res.vende_produto = "sim"
             res.produtos_achados = _formata(busca, "na busca da loja")
             return
-    if (sm is not None and sm[2]) or busca == []:
+    if (sm is not None and sm[2] and not pequeno) or busca == []:
         res.vende_produto = "nao"
         res.produtos_achados = ("a busca da loja não achou" if busca == [] else
                                 f"não está entre os {sm[1]} endereços do mapa do site")
@@ -433,7 +563,8 @@ def verificar(f, res, prod: Produto, profundo: bool = False) -> None:
     if sm is not None:
         res.vende_produto = "nao"
         res.produtos_achados = (f"não está entre os {sm[1]} endereços conferidos do mapa do site "
-                                "(catálogo grande: só parte foi conferida)")
+                                + ("(o mapa tem poucas páginas)" if pequeno else
+                                   "(catálogo grande: só parte foi conferida)"))
         return
     res.vende_produto = "nao_verificado"
     res.produtos_achados = "a loja não tem mapa do site legível nem busca liberada para robôs"

@@ -17,7 +17,9 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
 2. Baixe esta pasta e dê **dois cliques em `INICIAR.bat`**.
 3. Responda as perguntas:
    - **como procurar**:
-     - **por produto**: digite o que a loja vende (ex.: `monitor`; vários: `monitor, notebook`);
+     - **por produto**: digite o que a loja vende (ex.: `monitor`, `filamento PLA 1,75mm 1kg`; vários:
+       `monitor, notebook`). Em seguida, se quiser, palavras que costumam estar no **nome dos sites** dessas
+       lojas (ex.: para filamento, `3d`): esses sites são verificados primeiro;
      - **por nicho** (suplementos, pet… ou suas palavras, ex.: `racao,petshop`);
      - **todas as lojas**;
      - **reabrir no navegador** os sites que bloquearam o robô numa varredura anterior;
@@ -63,9 +65,21 @@ de um produto, separe por vírgula: `monitor, notebook`. Com todos os gateways, 
 em todas as lojas. Com um gateway só (ex.: Rede), apenas nas lojas que usam esse gateway, o que deixa a busca
 mais rápida.
 
+Com várias palavras (ex.: `filamento PLA 1,75mm 1kg`):
+
+- a vírgula entre números é decimal: `1,75` não separa produtos;
+- as palavras principais valem em qualquer ordem e com outras no meio: "Filamento 3D PLA", "PLA Filamento",
+  `/filamento-pla-preto`; `de`, `para`, `com` não são exigidos ("cama de casal" acha "Cama Box Casal");
+- **medidas não são exigidas** (1,75mm, 1kg, 500ml, 110v, 24"): cada loja escreve de um jeito ("1.75mm",
+  "1,75 mm") ou nem põe a medida no nome. A busca vale para quem vende **filamento PLA**; os exemplos na coluna
+  `produtos_achados` mostram os produtos achados, com link. "Filamento ABS" ou "Filamento PETG" não contam.
+
 As lojas que já apareceram com gateway identificado em varreduras anteriores (ou com o gateway escolhido) são
-verificadas primeiro, depois os sites com a palavra no nome (ex.: `lojademonitores.com.br`) e depois as lojas em
-geral.
+verificadas primeiro, depois os sites com o produto no nome (ex.: `lojademonitores.com.br`,
+`kryptonfilamentos.com.br`) e as palavras que você deu para o nome dos sites (ex.: `3d` acha `3dlab.com.br`,
+`voolt3d.com.br`), e depois as lojas em geral. Vale a pena: há poucos sites com o produto no nome (13 com
+"filamento" entre os sites mais acessados do Brasil), e com `3d` são mais de 800. Palavra curta como `3d` só conta
+encostada em letras (`3dlab`, não `x83dk9`).
 
 Colunas novas:
 
@@ -300,6 +314,7 @@ python tests/test_deteccao.py
   lista `.txt`; `--alvo`, `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
 - **`compilar`**: sem `--alvo`, cria o Resumo e uma aba para cada gateway; com `--alvo Rede`, as abas
   "Rede - …"; `--nicho` separa "do nicho" e "outros nichos"; `--produto` filtra quem vende o produto;
+  `--nomes-site 3d` põe em "Verificar manualmente" os sites bloqueados com essa palavra no nome;
   `--so-alvo` deixa só as abas principais e "Verificar manualmente".
 - **Outras fontes do `discover`**: `tranco`, `busca` (precisa de chave de API de buscador) e `urlscan`.
 - **Onde editar**: nichos e palavras ficam em `prospector/nichos.py`; gateways e assinaturas, em
