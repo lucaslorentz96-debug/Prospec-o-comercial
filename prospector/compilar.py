@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -290,6 +292,31 @@ def _legenda_comum(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple
     ]
 
 
+def salvar_planilha(wb, saida: Path) -> Path:
+    """Salva sem deixar planilha pela metade (grava ao lado e troca no fim: se a janela fechar no meio, fica a
+    anterior inteira). Se ela estiver aberta no Excel (arquivo travado), salva como _novo, _novo2…"""
+    saida.parent.mkdir(parents=True, exist_ok=True)
+    for velho in saida.parent.glob(saida.name + ".*.salvando"):  # sobra de um salvamento cortado no meio
+        try:
+            velho.unlink()
+        except OSError:
+            pass
+    tmp = saida.with_name(f"{saida.name}.{os.getpid()}.salvando")
+    wb.save(tmp)
+    nomes = [saida] + [saida.with_name(f"{saida.stem}_novo{i if i > 1 else ''}{saida.suffix}") for i in range(1, 10)]
+    for i, destino in enumerate(nomes):
+        for tentativa in range(2 if i == 0 else 1):  # o nome certo: tenta de novo (antivírus lendo o arquivo)
+            try:
+                os.replace(tmp, destino)
+                return destino
+            except PermissionError:
+                if tentativa == 0 and i == 0:
+                    time.sleep(0.5)
+    destino = saida.with_name(f"{saida.stem}_{time.strftime('%Y%m%d_%H%M%S')}{saida.suffix}")
+    os.replace(tmp, destino)
+    return destino
+
+
 def main(argv=None) -> Path:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("jsons", nargs="+")
@@ -461,13 +488,7 @@ def main(argv=None) -> Path:
     ws.column_dimensions["A"].width = 30
     ws.column_dimensions["B"].width = 110
 
-    saida = Path(a.saida)
-    saida.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        wb.save(saida)
-    except PermissionError:  # planilha aberta no Excel: salva com outro nome
-        saida = saida.with_name(saida.stem + "_novo" + saida.suffix)
-        wb.save(saida)
+    saida = salvar_planilha(wb, Path(a.saida))
     if not a.quieto:
         if gw_da_aba:
             print(f"Resumo: {len(gw_da_aba)} gateways")

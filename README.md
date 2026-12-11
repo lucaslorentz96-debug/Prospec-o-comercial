@@ -39,6 +39,11 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
    - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`.
+5. **Pode parar quando quiser, sem perder nada.** Feche a janela do programa (**X**) ou aperte **Ctrl+C**: o que já
+   foi verificado é salvo na hora, e a planilha com tudo até aquele momento (inclusive as lojas confirmadas no
+   login) é montada e **abre sozinha** em alguns segundos. Fechar a janela do **navegador** também salva e segue
+   direto para a planilha final. Se a planilha antiga estiver aberta no Excel, a nova sai como `..._novo.xlsx`.
+   O que aconteceu ao fechar fica anotado em `dados\ultimo_fechamento.txt`.
 
 A primeira execução instala as dependências e baixa a lista de sites (precisa de internet).
 Velocidade: cerca de 200 sites por minuto (lojas fora do nicho são checadas só pela página inicial).
@@ -171,7 +176,9 @@ só mostram selo e pergunta se você quer abri-las no navegador para confirmar. 
 e **para quando a loja pede login**: você entra com os **seus** dados (e-mail e senha, na página da própria loja),
 e o programa lê o pagamento já logado e atualiza o gateway (selo → confirmado). Vai no seu ritmo, uma loja por
 vez, e o login fica guardado no perfil do navegador (`dados/navegador`) para a próxima. **O programa nunca recebe
-nem guarda a sua senha** — você digita direto na loja. Também dá para rodar sozinho:
+nem guarda a sua senha** — você digita direto na loja. Pode fechar a janela (do navegador ou do programa) no meio:
+cada loja é salva assim que é lida, e a planilha final abre sozinha com as confirmadas até ali; as que faltaram
+continuam como selo para a próxima vez. Também dá para rodar sozinho:
 `python -m prospector.navegador varredura.json --logar`. Observação: isso ajuda nas lojas que mostram o gateway
 numa página logada; onde o `robots.txt` proíbe o robô no carrinho/checkout, o programa não entra lá (só você, na
 janela).

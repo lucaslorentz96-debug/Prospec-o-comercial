@@ -6,14 +6,14 @@ Rode com dois cliques em INICIAR.bat (Windows) ou:  python iniciar.py
 from __future__ import annotations
 
 import datetime
-import os
 import re
-import subprocess
 import sys
 import unicodedata
 from pathlib import Path
 
+from prospector import ao_fechar as AF
 from prospector import compilar, discover, scraper
+from prospector.ao_fechar import abrir
 from prospector import signatures as S
 from prospector.nichos import NICHOS, NichoMatcher
 from prospector.produto import Produto
@@ -79,18 +79,6 @@ def escolher(titulo: str, opcoes: list[str], padrao: int = 1, livre: str | None 
 def sim_nao(texto: str, padrao: bool = True) -> bool:
     r = perguntar(f"{texto} (s/n)", "s" if padrao else "n").lower()
     return r.startswith(("s", "y"))
-
-
-def abrir(arquivo: Path):
-    try:
-        if sys.platform.startswith("win"):
-            os.startfile(arquivo)  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            subprocess.run(["open", str(arquivo)], check=False)
-        else:
-            subprocess.run(["xdg-open", str(arquivo)], check=False)
-    except OSError:
-        pass
 
 
 SITES_POR_MINUTO = 200  # média medida com 24 processos (varia com a internet e com os sites)
@@ -180,7 +168,8 @@ def reabrir_bloqueados():
     limite = perguntar(f"Quantos dos {n} sites abrir? (~{_tempo(n, 15)} se nenhum pedir verificação)", str(n))
     print("\nUma janela do navegador vai abrir e visitar os sites sozinha, 4 de cada vez (um em cada aba).")
     print("Se algum pedir \"Confirme que é humano\", clique na caixa dentro da janela.")
-    print("Para pular um site, aperte Enter aqui. Não feche a janela do navegador.\n")
+    print("Para pular um site, aperte Enter aqui. Pode fechar a janela (do navegador ou esta) quando quiser:")
+    print("o que já foi lido fica salvo e a planilha abre sozinha.\n")
     if not NV.instalar():
         print("Não consegui instalar o componente do navegador (Playwright). Verifique a internet.")
         return
@@ -193,16 +182,18 @@ def reabrir_bloqueados():
         args += ["--limite", limite]
     if produto:
         args += ["--produto", produto.texto, "--produto-quando", "todos" if alvo == "todos" else "alvo"]
-    NV.main(args)
     jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(saida) + ".json"]
     sobre = _slug(produto.nome if produto else pasta.name)
     planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
     pl_args = jsons + ["-o", str(planilha), "--alvo", alvo]
     if produto:
         pl_args += ["--produto", produto.texto]
+    AF.planilha(pl_args)  # se você fechar a janela no meio: salva e abre a planilha com o que já foi lido
+    NV.main(args)
     planilha = compilar.main(pl_args)
     print(f"\nPRONTO! Planilha: {planilha}")
     abrir(planilha)
+    AF.concluido()
 
 
 def _selos(gw: str) -> str:
@@ -210,7 +201,7 @@ def _selos(gw: str) -> str:
     return ", ".join(p[: -len(" (selo)")] for p in gw.split("; ") if p.endswith("(selo)"))
 
 
-def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str):
+def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str, args_planilha: list[str] | None = None):
     """Oferece abrir no navegador as lojas que só mostram selo, para VOCÊ logar e confirmar o gateway.
 
     Você entra com os seus dados na janela da própria loja (o programa nunca guarda a senha); como o perfil do
@@ -261,9 +252,16 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str):
         parciais.append(r)
         try:
             scraper.write_outputs(parciais, str(saida), ("json",))
+            if args_planilha:  # se fechar a janela do programa agora: a planilha final já inclui o login
+                AF.planilha([args_planilha[0], str(saida) + ".json"] + args_planilha[1:])
         except Exception:
             pass
-        marca = {"sim": "CONFIRMADO", "selo": "ainda só selo"}.get(r.usa_alvo, r.usa_alvo)
+        if alvo == "todos":  # sem gateway-alvo: vale o que a loja mostrou de mais forte
+            marca = ("CONFIRMADO" if "(confirmado)" in r.gateways else
+                     "ainda só selo" if "(selo)" in r.gateways else "sem gateway")
+        else:
+            marca = {"sim": "CONFIRMADO", "selo": "ainda só selo", "provavel": "provável"}.get(r.usa_alvo,
+                                                                                            "sem " + alvo)
         print(f"  [{i}/{n}] {marca:<14} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
 
     res = NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=120,
@@ -274,12 +272,13 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str):
     scraper.write_outputs(res, str(saida), ("json",))
     confirmados = sum(1 for r in res if "(confirmado)" in r.gateways)
     if len(res) < len(sites):  # você fechou a janela no meio
-        print(f"\n  Janela fechada. SALVEI o progresso: {len(res)} de {len(sites)} lojas lidas "
-              f"({confirmados} confirmadas). Vou atualizar a planilha com elas agora.")
+        print(f"\n  Janela do navegador fechada. SALVEI tudo: {len(res)} de {len(sites)} lojas lidas "
+              f"({confirmados} confirmadas).")
         print(f"  As {len(sites) - len(res)} que faltaram continuam como \"selo\" — é só rodar de novo depois "
               "(as que você já logou não pedem login outra vez).")
+        print("  Agora monto a planilha final com tudo e abro ela pra você…")
     else:
-        print(f"\n  {confirmados} de {len(res)} lojas confirmadas depois do login. Atualizando a planilha…")
+        print(f"\n  {confirmados} de {len(res)} lojas confirmadas depois do login. Montando a planilha final…")
     # a releitura logada vale mais: entra por último na recompilação (o compilar deixa o arquivo mais à direita vencer)
     return str(saida) + ".json"
 
@@ -289,7 +288,8 @@ def main():
     print("  PROSPECÇÃO DE LOJAS POR PRODUTO, NICHO E GATEWAY DE PAGAMENTO")
     print("=" * 64)
     print("  Responda cada pergunta digitando o número e apertando Enter.")
-    print("  Só Enter = usa a opção sugerida. Para sair: feche a janela.")
+    print("  Só Enter = usa a opção sugerida. Para sair: feche a janela (X).")
+    print("  Depois que a verificação começar, fechar a janela SALVA o que já foi feito e abre a planilha.")
 
     # 1) O que procurar
     modos = [
@@ -403,7 +403,9 @@ def main():
             pass
 
     print(f"\nVerificando {len(sites)} sites (~{_tempo(len(sites), ritmo)}). Pode deixar a janela aberta.")
-    print(f"Planilha (atualizada a cada 500 sites): {planilha}\n")
+    print(f"Planilha (atualizada a cada 500 sites): {planilha}")
+    print("Se quiser parar antes: feche esta janela (X) ou aperte Ctrl+C. Salvo o que já foi lido e abro a planilha.\n")
+    AF.planilha(args_planilha)  # fechar a janela daqui em diante: salva e abre a planilha com o que já foi lido
     args = [str(lista), "--alvo", alvo, "--so-lojas", "--tela-so-alvo", "-w", "24", "-o", str(bruto),
             "--formatos", "json"]
     if nicho:
@@ -421,7 +423,7 @@ def main():
     # 7) Confirmar logado as lojas que só mostram selo (você entra com os seus dados na janela)
     quando = "todos" if todos else "alvo"
     extra = passe_de_login(Path(str(bruto) + ".json"), alvo, NichoMatcher.from_arg(nicho) if nicho else None,
-                           produto, quando)
+                           produto, quando, args_planilha)
     if extra:
         # a varredura inteira + a releitura logada por último (o compilar deixa o arquivo mais à direita vencer)
         planilha = compilar.main([args_planilha[0], extra] + args_planilha[1:])
@@ -442,10 +444,19 @@ def main():
     print("  Colunas pix / cartao_credito / cartao_parcelado / boleto…: qual gateway faz cada meio.")
     print("=" * 64)
     abrir(planilha)
+    AF.concluido()
 
 
 if __name__ == "__main__":
+    AF.instalar()  # fechar a janela (X) no meio do trabalho: salva tudo e abre a planilha sozinho
     try:
         main()
     except (KeyboardInterrupt, Cancelado):
-        print("\nCancelado. Abra o INICIAR.bat de novo quando quiser.")
+        if not AF.terminar_aqui():  # Ctrl+C no meio: salva, monta e abre a planilha na hora
+            print("\nCancelado. Abra o INICIAR.bat de novo quando quiser.")
+    except BaseException:
+        if not AF.janela_fechando():
+            raise
+        AF.esperar()  # a janela está fechando: deixa o salvamento terminar antes de o programa sair
+    else:
+        AF.esperar()

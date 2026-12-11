@@ -511,7 +511,8 @@ def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = Non
                     aviso=aviso, logar=logar)
     abas = max(1, min(abas, len(sites)))
     falar(f"  Navegador aberto: {nav.canal}{'' if visivel else ' (oculto)'}, {abas} "
-          f"{'abas' if abas > 1 else 'aba'} ao mesmo tempo. Não feche a janela dele.")
+          f"{'abas' if abas > 1 else 'aba'} ao mesmo tempo. Pode fechar a janela dele quando quiser: "
+          "o que já foi lido fica salvo.")
     antes = SC.MAX_EXTRA_PAGES
     SC.MAX_EXTRA_PAGES = 1  # no navegador: início + 1 página de pagamento + 1 de produto
     livres: queue.Queue = queue.Queue()
@@ -662,8 +663,14 @@ def main(argv=None):
     produto = Produto(a.produto) if a.produto else None
     nicho = NichoMatcher.from_arg(a.nicho) if a.nicho else None
     print(f"Abrindo {len(sites)} sites no navegador…", file=sys.stderr)
+    feitos: list[SC.Result] = []
 
     def mostra(i, n, r):
+        feitos.append(r)
+        try:  # salva a cada site: fechar a janela (do navegador ou do programa) não perde o que já foi lido
+            SC.write_outputs(feitos, a.saida, ("json",))
+        except Exception:
+            pass
         marca = ""
         if r.usa_alvo != "nao":
             marca = f">> {a.alvo.upper()} {({'sim': 'CONFIRMADA', 'selo': 'só selo'}).get(r.usa_alvo, 'provável')} "

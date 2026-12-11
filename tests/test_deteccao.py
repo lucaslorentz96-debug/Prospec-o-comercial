@@ -789,19 +789,6 @@ def test_planilha_leitura_antiga_com_selo_vira_selo(tmp_path):
     assert discover._usa("Cielo")({"alvo": "Cielo", "usa_alvo": "selo"})
 
 
-if __name__ == "__main__":
-    falhas = 0
-    for nome, fn in list(globals().items()):
-        if nome.startswith("test_"):
-            try:
-                fn()
-                print(f"ok    {nome}")
-            except AssertionError as e:
-                falhas += 1
-                print(f"FALHA {nome} {e}")
-    sys.exit(1 if falhas else 0)
-
-
 # ---------- parede de login (modo navegador --logar) ----------
 
 def test_tela_de_login_detecta_parede():
@@ -891,3 +878,168 @@ def test_contador_mostra_os_totais_em_janela_normal(monkeypatch):
     assert "conf.: 40" in out and "selo: 20" in out and "prov.: 10" in out
     for trecho in _linhas_do_console(out):
         assert len(trecho) < 120
+
+
+# ---------- fechar a janela (X) / Ctrl+C: salva tudo e abre a planilha final ----------
+
+@pytest.fixture
+def af(monkeypatch, tmp_path):
+    """ao_fechar zerado a cada teste, com o registro numa pasta temporária e o 'abrir' só anotando."""
+    import threading
+    from prospector import ao_fechar as AF
+
+    monkeypatch.setattr(AF, "_salvadores", {})
+    monkeypatch.setattr(AF, "_planilha", None)
+    monkeypatch.setattr(AF, "_concluido", False)
+    monkeypatch.setattr(AF, "_estado", None)
+    monkeypatch.setattr(AF, "_pronto", threading.Event())
+    monkeypatch.setattr(AF, "_pid", __import__("os").getpid())
+    monkeypatch.setattr(AF, "REGISTRO", tmp_path / "ultimo_fechamento.txt")
+    monkeypatch.setattr(AF.time, "sleep", lambda s: None)
+    abertos: list = []
+    monkeypatch.setattr(AF, "abrir", lambda arquivo: abertos.append(Path(arquivo)))
+    monkeypatch.setattr(AF, "abertos", abertos, raising=False)  # o que foi "aberto" (para conferir)
+    return AF
+
+
+def _varredura_json(caminho, sites):
+    from prospector.scraper import write_outputs
+    rs = []
+    for s in sites:
+        r = Result(site=s, status="ok", alvo="todos", gateways="Cielo (selo)", loja_virtual="sim")
+        rs.append(r)
+    write_outputs(rs, str(caminho), ("json",))
+    return Path(str(caminho) + ".json")
+
+
+def test_ctrl_c_salva_monta_e_abre_a_planilha(af, tmp_path):
+    from prospector.scraper import write_outputs
+    lidos = [Result(site=f"https://loja{i}.com.br/", status="ok", alvo="todos", gateways="Cielo (selo)",
+                    loja_virtual="sim") for i in range(3)]
+    bruto = tmp_path / "varredura"
+    af.guardar("varredura", lambda: write_outputs(lidos, str(bruto), ("json",)))  # só na memória até aqui
+    planilha = tmp_path / "planilha.xlsx"
+    af.planilha([str(bruto) + ".json", "-o", str(planilha), "--alvo", "todos"])
+    avisos = []
+    assert af.terminar_aqui(avisos.append)
+    assert Path(str(bruto) + ".json").exists()  # salvou o que estava na memória
+    assert af.abertos == [planilha] and planilha.exists()  # montou e abriu
+    assert any("PRONTO" in a for a in avisos)
+    assert not af.pendente()  # concluído: fechar depois disso não faz nada
+
+
+def test_ctrl_c_nas_perguntas_so_cancela(af):
+    assert af.terminar_aqui(lambda m: None) is False  # nada registrado ainda: só "Cancelado"
+    assert af.abertos == []
+
+
+def test_x_da_janela_salva_e_deixa_a_planilha_com_processo_a_parte(af, tmp_path, monkeypatch):
+    j = _varredura_json(tmp_path / "varredura", ["https://a.com.br/"])
+    login = tmp_path / "login_confirmado.json"  # o login ainda não salvou nada: fica de fora
+    salvou, disparou = [], []
+    af.guardar("varredura", lambda: salvou.append(1))
+    af.planilha([str(j), str(login), "-o", str(tmp_path / "p.xlsx"), "--alvo", "todos"])
+    monkeypatch.setattr(af, "_processo_a_parte", lambda args: disparou.append(args) or True)
+    af.ao_fechar_janela()
+    assert salvou == [1]
+    assert disparou == [[str(j), "-o", str(tmp_path / "p.xlsx"), "--alvo", "todos"]]
+    assert af.fechando()
+    af.esperar(0.1)  # não trava: o salvamento já terminou
+    assert "Salvo" in af.REGISTRO.read_text(encoding="utf-8")
+    af.ao_fechar_janela()  # o Windows pode avisar duas vezes: a segunda não faz nada
+    assert len(disparou) == 1
+
+
+def test_x_depois_da_planilha_aberta_nao_faz_nada(af, tmp_path, monkeypatch):
+    j = _varredura_json(tmp_path / "varredura", ["https://a.com.br/"])
+    af.planilha([str(j), "-o", str(tmp_path / "p.xlsx")])
+    af.concluido()
+    disparou = []
+    monkeypatch.setattr(af, "_processo_a_parte", lambda args: disparou.append(args) or True)
+    af.ao_fechar_janela()
+    assert disparou == []
+
+
+def test_x_antes_de_ler_algum_site_nao_abre_planilha_vazia(af, tmp_path, monkeypatch):
+    vazio = tmp_path / "varredura.json"
+    vazio.write_text("[]", encoding="utf-8")
+    af.planilha([str(vazio), "-o", str(tmp_path / "p.xlsx")])
+    disparou = []
+    monkeypatch.setattr(af, "_processo_a_parte", lambda args: disparou.append(args) or True)
+    af.ao_fechar_janela()
+    assert disparou == []
+    assert "Nada verificado" in af.REGISTRO.read_text(encoding="utf-8")
+
+
+def test_processo_a_parte_monta_e_abre(af, tmp_path):
+    j = _varredura_json(tmp_path / "varredura", ["https://a.com.br/", "https://b.com.br/"])
+    planilha = tmp_path / "final.xlsx"
+    assert af._finalizar_a_parte([str(j), "-o", str(planilha), "--alvo", "todos"]) == 0
+    assert planilha.exists() and af.abertos == [planilha]
+
+
+def test_tratador_do_windows_x_salva_e_ctrl_c_segue_para_o_python(af, monkeypatch):
+    import ctypes
+
+    registrado, salvou = {}, []
+
+    class Kernel32:
+        def SetConsoleCtrlHandler(self, f, ligar):
+            registrado["f"] = f
+            return 1
+
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)  # stdcall só existe no Windows
+    monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": Kernel32()})(), raising=False)
+    monkeypatch.setattr(af, "ao_fechar_janela", lambda: salvou.append(1))
+    monkeypatch.setattr(af.sys, "platform", "win32")
+    af.instalar()
+    f = registrado["f"]
+    assert not f(0) and not f(1) and salvou == []  # Ctrl+C / Ctrl+Break: o Python trata (KeyboardInterrupt)
+    assert f(2) and salvou == [1]  # X da janela: salva antes de o Windows fechar o programa
+
+
+def test_grava_json_nao_deixa_arquivo_pela_metade(tmp_path):
+    from prospector.scraper import grava_json
+    import json
+
+    arq = tmp_path / "varredura.json"
+    grava_json(arq, [{"site": "a"}])
+    sobra = tmp_path / "varredura.json.999.123.tmp"  # gravação cortada no meio (janela fechou)
+    sobra.write_text('[{"site": "b"', encoding="utf-8")
+    grava_json(arq, [{"site": "a"}, {"site": "c"}])
+    assert json.loads(arq.read_text(encoding="utf-8")) == [{"site": "a"}, {"site": "c"}]
+    assert not sobra.exists() and sorted(p.name for p in tmp_path.iterdir()) == ["varredura.json"]
+
+
+def test_planilha_aberta_no_excel_salva_como_novo(tmp_path, monkeypatch):
+    import os
+    from openpyxl import Workbook
+    from prospector import compilar
+
+    real = os.replace
+
+    def excel_travou(src, dst):  # o Excel trava o arquivo aberto: não dá para trocar por cima
+        if Path(dst).name == "p.xlsx":
+            raise PermissionError("aberto no Excel")
+        return real(src, dst)
+
+    monkeypatch.setattr(compilar.os, "replace", excel_travou)
+    monkeypatch.setattr(compilar.time, "sleep", lambda s: None)
+    wb = Workbook()
+    assert compilar.salvar_planilha(wb, tmp_path / "p.xlsx").name == "p_novo.xlsx"
+    assert not list(tmp_path.glob("*.salvando"))
+
+
+if __name__ == "__main__":  # python tests/test_deteccao.py  (o mesmo que: python -m pytest tests)
+    sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_ctrl_c_de_novo_enquanto_salva_nao_mostra_erro(af, tmp_path):
+    def interrompe():
+        raise KeyboardInterrupt
+
+    af.guardar("varredura", interrompe)
+    af.planilha([str(tmp_path / "varredura.json"), "-o", str(tmp_path / "p.xlsx")])
+    avisos = []
+    assert af.terminar_aqui(avisos.append) is True
+    assert any("Parado de novo" in a for a in avisos)

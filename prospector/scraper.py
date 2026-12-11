@@ -21,9 +21,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import shutil
+import signal
 import sys
+import threading
 import time
 import urllib.robotparser
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -34,6 +37,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from . import ao_fechar as AF
 from . import meios as M
 from . import produto as P
 from . import signatures as S
@@ -919,14 +923,44 @@ def _tray_formas(f: Fetcher, html: str, page_url: str, res: Result):
 
 FIELDS = [k for k in Result.__dataclass_fields__ if not k.startswith("_")]
 
+# Uma gravação do .json por vez. RLock: no Linux o aviso de "janela fechada" roda no mesmo fio que pode estar
+# no meio de uma gravação, e precisa conseguir gravar também (com Lock comum travaria).
+_TRAVA_JSON = threading.RLock()
+
+
+def grava_json(caminho: str | Path, dados) -> None:
+    """Grava o .json sem nunca deixar o arquivo pela metade: escreve num arquivo ao lado e troca no fim.
+    Se a janela fechar no meio, fica o .json anterior inteiro (e não um arquivo quebrado que perderia tudo)."""
+    caminho = Path(caminho)
+    tmp = caminho.with_name(f"{caminho.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    texto = json.dumps(dados, ensure_ascii=False, indent=1)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(texto)
+    for tentativa in range(5):
+        try:
+            os.replace(tmp, caminho)
+            break
+        except PermissionError:  # Windows: antivírus ou outro programa lendo o arquivo naquele instante
+            if tentativa == 4:
+                with open(caminho, "w", encoding="utf-8") as fh:
+                    fh.write(texto)
+                tmp.unlink(missing_ok=True)
+                break
+            time.sleep(0.2)
+    for velho in caminho.parent.glob(caminho.name + ".*.tmp"):  # sobra de uma gravação cortada no meio
+        try:
+            velho.unlink()
+        except OSError:
+            pass
+
 
 def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] = ("csv", "xlsx", "json")):
-    rows = [{k: getattr(r, k) for k in FIELDS} for r in results]
-    rows.sort(key=lambda x: (ORDEM_USO.get(x["usa_alvo"], 4), not x["nicho"], x["status"] != "ok", x["site"]))
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
-    if "json" in formatos:
-        with open(prefix + ".json", "w", encoding="utf-8") as fh:
-            json.dump(rows, fh, ensure_ascii=False, indent=1)
+    with _TRAVA_JSON:  # a foto da lista e a gravação juntas: a última gravação é sempre a mais nova
+        rows = [{k: getattr(r, k) for k in FIELDS} for r in list(results)]
+        rows.sort(key=lambda x: (ORDEM_USO.get(x["usa_alvo"], 4), not x["nicho"], x["status"] != "ok", x["site"]))
+        if "json" in formatos:
+            grava_json(prefix + ".json", rows)
     if "csv" not in formatos:
         return
     with open(prefix + ".csv", "w", newline="", encoding="utf-8-sig") as fh:
@@ -992,6 +1026,11 @@ RECUSOU = ("bloqueado_antibot", "http_403")  # recusou o robô: com --navegador 
 PARA_O_NAVEGADOR = ("bloqueado_antibot", "http_403", "http_429", "http_503", "erro: ReadTimeout")
 
 
+# "Resultados" que só aparecem porque a varredura foi interrompida (janela fechada / Ctrl+C): o site nem foi
+# lido. Não vão para o .json salvo na parada (senão a próxima varredura acharia que já leu esses sites).
+ARTEFATOS_DE_PARADA = ("erro: BrokenProcessPool", "erro: CancelledError")
+
+
 def vale_repetir(r: Result, navegador: bool = False) -> bool:
     """Falhas que podem ter sido momentâneas. Fica de fora o site que a Cloudflare respondeu que está fora do ar
     (já é a resposta definitiva) e, com o navegador ligado, quem recusou o robô (vai direto para o navegador)."""
@@ -1035,6 +1074,15 @@ def _onde_o_alvo(r: Result, alvo: str) -> str:
     ms = [nome for col, nome in NOMES_MEIOS.items()
           if any(re.sub(r" \((?:provável|checkout)\)$", "", v) == alvo for v in getattr(r, col).split("; "))]
     return f"  ({', '.join(ms)})" if ms else ""
+
+
+def _ignora_ctrl_c():
+    """Nos processos auxiliares da varredura: o Ctrl+C é com o processo principal (ele para, salva e monta a
+    planilha). Sem isso cada processo auxiliar imprimiria um erro na tela."""
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except (ValueError, OSError):
+        pass
 
 
 def _melhor(novo: Result, velho: Result) -> Result:
@@ -1153,6 +1201,15 @@ def main(argv=None, ao_salvar=None):
     results: list[Result] = []
     pos: dict[str, int] = {}
 
+    def salva_ja():
+        # chamado se você fechar a janela (X) ou apertar Ctrl+C: grava o que já foi lido até este instante.
+        # Fora os sites que nem chegaram a ser lidos (os processos da varredura morrem junto com a janela).
+        lidos = [r for r in list(results) if not r.status.startswith(ARTEFATOS_DE_PARADA)]
+        if lidos:
+            write_outputs(lidos, a.saida, ("json",))
+
+    AF.guardar("varredura", salva_ja)
+
     def substitui(novos: list[Result]):
         for r in novos:
             k = pos.get(r.site)
@@ -1169,30 +1226,44 @@ def main(argv=None, ao_salvar=None):
             print(f"[{i}/{n}] {r.status:<18} {flag:<10} {nflag:<9} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
 
     def varre(sites: list[str], workers: int, timeout: int, rotulo: str) -> list[Result]:
+        ex = ProcessPoolExecutor(max_workers=workers, initializer=_ignora_ctrl_c)
+        try:
+            novos = _varre(ex, sites, timeout, rotulo)
+        except BaseException:  # Ctrl+C ou janela fechando: não espera os sites que faltam
+            ex.shutdown(wait=False, cancel_futures=True)
+            for proc in list((getattr(ex, "_processes", None) or {}).values()):
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            raise
+        ex.shutdown(wait=True)
+        return novos
+
+    def _varre(ex, sites: list[str], timeout: int, rotulo: str) -> list[Result]:
         novos: list[Result] = []
         lidos = 0
-        with ProcessPoolExecutor(max_workers=workers) as ex:
-            futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando): s
-                    for s in sites}
-            for i, fut in enumerate(as_completed(futs), 1):
-                try:
-                    r = fut.result()
-                except Exception as e:  # nunca derruba a varredura por causa de um site
-                    r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
-                novos.append(r)
-                if rotulo == "Verificados":
-                    pos[r.site] = len(results)
-                    results.append(r)
-                else:
-                    if r.status == "ok":
-                        r.observacao = r.observacao or "lido na 2ª tentativa"
-                        lidos += 1
-                    substitui([r])
-                recebe(r, i, len(sites), rotulo, "" if rotulo == "Verificados" else f"lidos agora: {lidos}")
-                if rotulo == "Verificados" and i % 500 == 0:  # salva parcial em varreduras longas
-                    write_outputs(results, a.saida, formatos)
-                    if ao_salvar:
-                        ao_salvar()
+        futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando): s
+                for s in sites}
+        for i, fut in enumerate(as_completed(futs), 1):
+            try:
+                r = fut.result()
+            except Exception as e:  # nunca derruba a varredura por causa de um site
+                r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
+            novos.append(r)
+            if rotulo == "Verificados":
+                pos[r.site] = len(results)
+                results.append(r)
+            else:
+                if r.status == "ok":
+                    r.observacao = r.observacao or "lido na 2ª tentativa"
+                    lidos += 1
+                substitui([r])
+            recebe(r, i, len(sites), rotulo, "" if rotulo == "Verificados" else f"lidos agora: {lidos}")
+            if rotulo == "Verificados" and i % 500 == 0:  # salva parcial em varreduras longas
+                write_outputs(results, a.saida, formatos)
+                if ao_salvar:
+                    ao_salvar()
         return novos
 
     varre(uniq, a.workers, a.timeout, "Verificados")
@@ -1254,6 +1325,7 @@ def main(argv=None, ao_salvar=None):
     if a.so_nicho:
         results = [r for r in results if r.nicho]
     write_outputs(results, a.saida, formatos)
+    AF.soltar("varredura")  # gravado de vez
     n = sum(r.usa_alvo == "sim" for r in results)
     n_selo = sum(r.usa_alvo == "selo" for r in results)
     so_selo = sum(tem_gateway(r) and "(confirmado)" not in r.gateways for r in results)
