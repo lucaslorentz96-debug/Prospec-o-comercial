@@ -82,7 +82,7 @@ def test_frases_de_texto():
 
 def test_plugin_wordpress_no_html():
     html = '<link rel="stylesheet" href="/wp-content/plugins/loja5-woo-novo-erede/assets/css/x.css">'
-    assert _rede(html) == "sim"
+    assert _rede(html) == "instalado"  # plugin no site, sem ver as formas de pagamento ativas
     assert _rede('<script src="/wp-content/plugins/rede-social-share/x.js"></script>') == "nao"
 
 
@@ -111,7 +111,7 @@ def test_checkout_vazio_nao_muda_nada():
     res._gw = {"Rede": [("forte", "plugin WordPress (redeIntegration) @ x")]}
     res._wc = []
     classify(res, "Rede")
-    assert res.usa_alvo == "sim"
+    assert res.usa_alvo == "instalado"
 
 
 # ---------- qual gateway faz cada meio de pagamento (Pix, cartão, parcelado…) ----------
@@ -183,10 +183,10 @@ def test_nuvemshop_um_gateway_por_forma_de_pagamento():
     assert res.cartao_parcelado == "Nuvem Pago — até 12x sem juros"
     assert "Asaas (confirmado)" in res.gateways  # o boleto é do Asaas
     assert "cartão e Pix ficam com o Nuvem Pago" in " ".join(e for _, e in res._gw["Asaas"])
-    # Asaas só com cartão e Pix: no checkout ele não aparece → só a aba na janela ("selo")
+    # Asaas só com cartão e Pix: no checkout ele não aparece → só "instalado"
     res = _meios([_janela_nuvemshop({"Nuvem Pago": ["credit_card", "pix"], "ASAAS": ["credit_card", "pix"]},
                                     {"Nuvem Pago": 12, "ASAAS": 3})])
-    assert "Asaas (selo)" in res.gateways and "Asaas" not in res.cartao_credito + res.pix
+    assert "Asaas (instalado)" in res.gateways and "Asaas" not in res.cartao_credito + res.pix
     # Mercado Pago tem checkout padrão: nas formas do Nuvem Pago, aparece como opção externa
     res = _meios([_janela_nuvemshop({"Nuvem Pago": ["credit_card", "pix"],
                                      "Mercado Pago": ["credit_card", "pix", "boleto"]}, {"Nuvem Pago": 6})])
@@ -361,6 +361,7 @@ def test_planilha_de_todos_os_gateways(tmp_path):
         {"site": "https://b.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (provável)", "vende_produto": "nao"},
         {"site": "https://c.com.br/", "status": "ok", "pix": "", "gateways": "PagSeguro/PagBank (confirmado)",
          "vende_produto": "sim"},
+        {"site": "https://g.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (instalado)"},
         # rótulo antigo "(media)" = selo
         {"site": "https://f.com.br/", "status": "ok", "pix": "", "gateways": "Cielo (media)"},
         # leitura antiga (sem as colunas por meio): o "Nuvem Pago" vinha de uma etiqueta de toda loja Nuvemshop
@@ -376,13 +377,17 @@ def test_planilha_de_todos_os_gateways(tmp_path):
     assert wb.sheetnames[:3] == ["Resumo", "Cielo", "Mercado Pago"]
     assert "PagSeguro PagBank" in wb.sheetnames and "Nuvem Pago" not in wb.sheetnames and "Rede" not in wb.sheetnames
     resumo = [r for r in wb["Resumo"].iter_rows(values_only=True)][1:4]
-    assert next(wb["Resumo"].iter_rows(values_only=True)) == ("gateway", "lojas", "confirmado", "selo", "provável")
-    assert resumo[0] == ("Cielo", 3, 1, 1, 1)
+    assert next(wb["Resumo"].iter_rows(values_only=True)) == ("gateway", "lojas", "confirmado", "instalado", "selo",
+                                                              "provável")
+    assert resumo[0] == ("Cielo", 4, 1, 1, 1, 1)
     cielo = list(wb["Cielo"].iter_rows(values_only=True))
     assert "uso" in cielo[0] and "usa_alvo" not in cielo[0]
     assert [(r[0], r[cielo[0].index("uso")]) for r in cielo[1:]] == [("https://a.com.br/", "confirmado"),
+                                                                       ("https://g.com.br/", "instalado"),
                                                                        ("https://f.com.br/", "selo"),
                                                                        ("https://b.com.br/", "provável")]
+    assert [r[0] for r in wb["Gateway identificado"].iter_rows(values_only=True)][1:] == [
+        "https://a.com.br/", "https://c.com.br/", "https://g.com.br/", "https://f.com.br/"]
     # com produto: as abas de gateway só têm quem vende
     saida = compilar.main([str(arq), "-o", str(tmp_path / "q.xlsx"), "--produto", "monitor -pressao", "--so-alvo",
                            "--quieto"])
@@ -796,7 +801,8 @@ def test_fora_do_ar_e_robots_de_varreduras_anteriores_ficam_no_fim(tmp_path):
 
 
 
-# ---------- três níveis: confirmado (integração) / selo (logo ou frase) / provável (nome citado) ----------
+# ---------- quatro níveis: confirmado (forma de pagamento ativa) / instalado (script, plugin) / selo (logo ou
+# frase) / provável (nome citado) ----------
 
 def _gateways(html: str, alvo: str = "todos") -> Result:
     res = Result(site="https://loja.com.br/")
@@ -805,17 +811,20 @@ def _gateways(html: str, alvo: str = "todos") -> Result:
     return res
 
 
-def test_tres_niveis_de_certeza():
+def test_quatro_niveis_de_certeza():
     html = """<head><script src="https://sdk.mercadopago.com/js/v2"></script></head><body>
-      <footer><h4>Formas de pagamento</h4><img src="/img/rede.png" alt="Rede"></footer>
-      <p>Pagamento no cartão de crédito com Getnet.</p></body>"""
-    assert _gateways(html).gateways == "Mercado Pago (confirmado); Rede (selo); Getnet (provável)"
-    assert _gateways(html, "Mercado Pago").usa_alvo == "sim"
+      <footer><h4>Formas de pagamento</h4><img src="/img/rede.png" alt="Rede">
+      <img src="https://images.tcdn.com.br/commerce/assets/store/img/icons/formas_pagamento/pag_peqpagseguro.png">
+      </footer><p>Pagamento no cartão de crédito com Getnet.</p></body>"""
+    assert _gateways(html).gateways == ("PagSeguro/PagBank (confirmado); Mercado Pago (instalado); Rede (selo); "
+                                        "Getnet (provável)")
+    assert _gateways(html, "PagSeguro/PagBank").usa_alvo == "sim"  # ícone que a Tray gera das formas ativas
+    assert _gateways(html, "Mercado Pago").usa_alvo == "instalado"  # o script carrega, mas não vimos o checkout
     assert _gateways(html, "Rede").usa_alvo == "selo"
     assert _gateways(html, "Getnet").usa_alvo == "provavel"
-    # a evidência mais forte vem primeiro
+    # a evidência mais forte vem primeiro, com o endereço que a página carrega
     res = _gateways(html + '<div class="pagamento"><img src="/b/mercadopago.png"></div>', "Mercado Pago")
-    assert res.evidencia_alvo.startswith("mercadopago.com @")
+    assert res.evidencia_alvo.startswith("o site carrega sdk.mercadopago.com/js/v2 @")
 
 
 def test_citar_o_gateway_nao_confirma():
@@ -839,7 +848,7 @@ def test_citar_o_gateway_nao_confirma():
         '<a href="https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=1-2">Pagar</a>').gateways
     assert "PagSeguro/PagBank (confirmado)" in _gateways(
         '<form action="https://pagseguro.uol.com.br/v2/checkout/payment.html"></form>').gateways
-    assert "Pagar.me (confirmado)" in _gateways(
+    assert "Pagar.me (instalado)" in _gateways(
         '<script src="https://assets.pagar.me/checkout/1.1.0/checkout.js"></script>').gateways
     # configuração real dentro de JSON: formas de pagamento da loja (Next.js) e botão do PayPal (Shopify)
     nextjs = ('<script>self.__next_f.push([1,"{\\"paymentOptions\\":[{\\"name\\":\\"Pagarme\\",'
@@ -850,6 +859,74 @@ def test_citar_o_gateway_nao_confirma():
               '&quot;sdkUrl&quot;:&quot;https://www.paypal.com/sdk/js?components=buttons&quot;}}">'
               '</shopify-accelerated-checkout>')
     assert _gateways(paypal).gateways == "PayPal (confirmado)"
+
+
+def test_falsos_positivos_reais_nao_contam():
+    # Yampi e Dooca pré-conectam no Mercado Pago em TODAS as lojas: aviso ao navegador, nada é carregado
+    yampi = '<link rel="dns-prefetch" href="//api.mercadopago.com"><link rel="preconnect" href="https://sdk.mercadopago.com">'
+    assert _gateways(yampi).gateways == ""
+    # OpenCart: lista de sites que a estatística ignora (20 gateways na mesma lista)
+    opencart = ('<script>var ignored_refs = ["mercadopago.com","pagar.me","stone.com.br","appmax.com.br",'
+                '"paghiper.com","paypal.com","paypalobjects.com"];</script>')
+    assert _gateways(opencart).gateways == ""
+    # nome do gateway que sai por acaso dentro de uma imagem/fonte embutida (base64)
+    base64 = '<script>var f = "data:font/woff2;base64,' + "Q" * 80 + "+adyen/" + "x" * 80 + '";</script>'
+    assert _gateways(base64).gateways == ""
+    # link para a página comercial do gateway não é integração
+    vitrine = '<a href="https://www.cielo.com.br/e-commerce/">Cielo</a><a href="https://pagamentos.vindi.com.br/">Vindi</a>'
+    assert "(confirmado)" not in _gateways(vitrine).gateways and "(instalado)" not in _gateways(vitrine).gateways
+    # nem a página de documentação do checkout do gateway
+    docs = '<a href="https://www.mercadopago.com.br/developers/pt/docs/checkout-pro/landing">Saiba mais</a>'
+    assert "(confirmado)" not in _gateways(docs).gateways
+    # já o link de pagamento do PagSeguro (checkout no começo do caminho) confirma
+    assert "PagSeguro/PagBank (confirmado)" in _gateways(
+        '<a href="https://pagseguro.uol.com.br/checkout/v2/cart.html?action=add&itemCode=AB12">Comprar</a>').gateways
+
+
+def test_codigo_que_so_cita_o_gateway_e_provavel():
+    cita = '<script>if (document.referrer.indexOf("mercadopago.com.br") > -1) { voltou = 1; }</script>'
+    res = _gateways(cita, "Mercado Pago")
+    assert (res.gateways, res.usa_alvo) == ("Mercado Pago (provável)", "provavel")
+    assert res.evidencia_alvo.startswith("o código do site cita 'mercadopago.com'")
+    # já o código que carrega o script do gateway (s.src = …) é instalação
+    carrega = ("<script>(function(){var s=document.createElement('script');"
+               "s.src='https://www.mercadopago.com/v2/security.js';document.head.appendChild(s);})();</script>")
+    res = _gateways(carrega, "Mercado Pago")
+    assert (res.gateways, res.usa_alvo) == ("Mercado Pago (instalado)", "instalado")
+    assert res.evidencia_alvo.startswith("o site carrega www.mercadopago.com/v2/security.js @")
+
+
+def test_configuracao_de_pagamento_da_vtex_confirma():
+    vtex = ('<template data-varname="__STATE__"><script>{"$Product:sp-1.items.0.sellers.0.commertialOffer.Installments'
+            '.0":{"Value":99.9,"NumberOfInstallments":1,"PaymentSystemName":"Mercado Pago","Name":"Mercado Pago à vista"}'
+            '}</script></template>')
+    assert _gateways(vtex).gateways == "Mercado Pago (confirmado)"
+    # a lista de TUDO o que a plataforma aceita (3 gateways ou mais) não diz qual a loja usa
+    todos = '<script>var c = {"payment_methods":["mercadopago","pagseguro","paypal","cielo"]};</script>'
+    assert "(confirmado)" not in _gateways(todos).gateways
+
+
+def test_vitrine_da_nuvemshop_mostra_o_gateway_ativo():
+    # caso real (universo3dsolucoes): o app do Asaas está instalado (o script carrega), mas a configuração de
+    # pagamento que vem com cada produto da vitrine só tem o Mercado Pago → é ele que cobra
+    import html as H
+    import json
+    metodos = {m: {"show_discount": False} for m in ("redirect", "credit_card", "pix", "boleto")}
+    variantes = [{"product_id": 1, "installments_data": json.dumps({"Mercado Pago": {"1": {"without_interests": True},
+                                                                                     "2": {"without_interests": False}}}),
+                  "popup_discount_visibility": {"personalizado": {"tab_show_discount": False, "methods": []},
+                                                "mercado-pago": {"tab_show_discount": False, "methods": metodos}}}]
+    script = ("<script>window.scriptLoaderService.addScriptOnEvent('https\\u003A\\/\\/nuvemshop.asaas.com\\/asaas"
+              "\\u002Dcheckout\\u002Dtransparente.js\\u003Fstore\\u003D1669235', 'onload');</script>")
+    html = script + f'<div class="js-item-product" data-variants="{H.escape(json.dumps(variantes))}"></div>'
+    res = _gateways(html, "Asaas")
+    assert res.gateways == "Mercado Pago (confirmado); Asaas (provável)"
+    assert (res.cartao_credito, res.pix, res.boleto) == ("Mercado Pago", "Mercado Pago", "Mercado Pago")
+    assert res.usa_alvo == "provavel" and "não está entre os meios de pagamento da loja" in res.evidencia_alvo
+    # página sem produtos: o script só prova que o app está instalado
+    res = _gateways(script, "Asaas")
+    assert (res.gateways, res.usa_alvo) == ("Asaas (instalado)", "instalado")
+    assert res.evidencia_alvo.startswith("o site carrega nuvemshop.asaas.com/asaas-checkout-transparente.js")
 
 
 def test_shopify_payments_so_quando_ligado():
@@ -938,16 +1015,21 @@ def test_planilha_leitura_antiga_com_selo_vira_selo(tmp_path):
         {"site": "https://a.com.br/", "status": "ok", "alvo": "Cielo", "usa_alvo": "sim",
          "gateways": "Cielo (confirmado); Mercado Pago (provável)",
          "evidencia_alvo": "selo/imagem 'pg_cielo.png img-pagamento' @ https://a.com.br/formas-de-pagamento"},
-        # leitura nova: a integração vem primeiro na evidência
+        # leitura antiga: "confirmado" só porque o site carrega o script do gateway → hoje é "instalado"
         {"site": "https://b.com.br/", "status": "ok", "alvo": "Cielo", "usa_alvo": "sim",
          "gateways": "Cielo (confirmado)",
          "evidencia_alvo": "cielo.com.br @ https://b.com.br/ | selo/imagem 'cielo.png' @ https://b.com.br/"},
+        # forma de pagamento ativa (lista da plataforma): continua confirmado
+        {"site": "https://c.com.br/", "status": "ok", "alvo": "Cielo", "usa_alvo": "sim",
+         "gateways": "Cielo (confirmado)",
+         "evidencia_alvo": "forma de pagamento ativa no checkout (cielo_credit) | cielo.com.br @ https://c.com.br/"},
     ]
     arq = tmp_path / "v.json"
     arq.write_text(compilar.json.dumps(linhas), encoding="utf-8")
-    a, b = sorted(compilar.load([str(arq)]), key=lambda r: r["site"])
+    a, b, c = sorted(compilar.load([str(arq)]), key=lambda r: r["site"])
     assert (a["usa_alvo"], a["gateways"]) == ("selo", "Cielo (selo); Mercado Pago (provável)")
-    assert (b["usa_alvo"], b["gateways"]) == ("sim", "Cielo (confirmado)")
+    assert (b["usa_alvo"], b["gateways"]) == ("instalado", "Cielo (instalado)")
+    assert (c["usa_alvo"], c["gateways"]) == ("sim", "Cielo (confirmado)")
     from prospector import discover
     assert discover._usa(None)({"gateways": "Cielo (selo)"}) and not discover._usa(None)({"gateways": "Cielo (provável)"})
     assert discover._usa("Cielo")({"alvo": "Cielo", "usa_alvo": "selo"})

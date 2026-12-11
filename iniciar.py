@@ -276,10 +276,11 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str, arg
             pass
         if alvo == "todos":  # sem gateway-alvo: vale o que a loja mostrou de mais forte
             marca = ("CONFIRMADO" if "(confirmado)" in r.gateways else
+                     "instalado" if "(instalado)" in r.gateways else
                      "ainda só selo" if "(selo)" in r.gateways else "sem gateway")
         else:
-            marca = {"sim": "CONFIRMADO", "selo": "ainda só selo", "provavel": "provável"}.get(r.usa_alvo,
-                                                                                            "sem " + alvo)
+            marca = {"sim": "CONFIRMADO", "instalado": "instalado", "selo": "ainda só selo",
+                     "provavel": "provável"}.get(r.usa_alvo, "sem " + alvo)
         print(f"  [{i}/{n}] {marca:<14} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
 
     res = NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=120,

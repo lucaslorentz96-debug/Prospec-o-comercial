@@ -140,11 +140,11 @@ Com **todos os gateways** (o padrão):
 | Aba | O que tem |
 |---|---|
 | **Resumo** | quantas lojas usam cada gateway; clique no nome do gateway para abrir a aba dele |
-| **Rede**, **Cielo**, **Getnet**, **Mercado Pago**… | uma aba para cada gateway, com as lojas que usam ele. A coluna `uso` diz se é confirmado (verde), só o selo (azul) ou provável (amarelo). Na busca por produto, só as lojas que vendem o produto; no nicho, só as do nicho |
+| **Rede**, **Cielo**, **Getnet**, **Mercado Pago**… | uma aba para cada gateway, com as lojas que usam ele. A coluna `uso` diz se é confirmado (verde), instalado (verde-claro), só o selo (azul) ou provável (amarelo). Na busca por produto, só as lojas que vendem o produto; no nicho, só as do nicho |
 | **monitor** (o produto) | todas as lojas que vendem o produto, com o gateway de cada uma |
 | **conferir monitor** | lojas com gateway que não deixam conferir se vendem o produto |
 | **Outros nichos** | lojas com gateway que não são do nicho: prospects extras que a varredura achou |
-| **Gateway identificado** | todas as lojas com algum gateway confirmado ou com selo, numa aba só (as confirmadas primeiro) |
+| **Gateway identificado** | todas as lojas com algum gateway confirmado, instalado ou com selo, numa aba só (as confirmadas primeiro) |
 | **Verificar manualmente** | sites que bloquearam o robô e o navegador — clique no site e olhe as formas de pagamento no rodapé |
 | **Legenda** | o que significa cada coluna e cada rótulo |
 
@@ -152,23 +152,29 @@ Escolhendo **um gateway só** (ex.: Rede), as abas principais viram **Rede - mon
 **Rede - outros nichos**, e as colunas `usa_alvo` e `evidencia_alvo` mostram a prova daquele gateway, com o
 endereço da página.
 
-### "confirmado", "selo" e "provável"
+### "confirmado", "instalado", "selo" e "provável"
 
-São três níveis de certeza (na coluna `gateways`, na coluna `uso` das abas de gateway e no `usa_alvo`):
+São quatro níveis de certeza (na coluna `gateways`, na coluna `uso` das abas de gateway e no `usa_alvo`). A coluna
+`evidencia_alvo` começa pela prova que deu o nível.
 
-- **confirmado** (`usa_alvo` = `sim`, verde) — o gateway está **ativo** na loja:
-  - está na lista de formas de pagamento que a própria plataforma monta, a mesma do checkout:
-    - WooCommerce: a API pública do carrinho;
-    - Nuvemshop: a janela de meios de pagamento;
-    - Tray: a tabela "Formas de pagamento" da página do produto;
-    - Irroba: o simulador "Mais formas de pagamento" da página do produto;
-  - ou o site carrega o gateway: o script dele (ex.: `sdk.mercadopago.com`, `assets.pagar.me`), o plugin
-    (`woo-rede`, `woo-mercado-pago`…), o formulário ou link de pagamento, ou a configuração ligada (no Shopify,
-    `shopifyPaymentsEnabled: true` e o botão do PayPal com o ID do lojista).
+- **confirmado** (`usa_alvo` = `sim`, verde) — o gateway está **ativo** na loja. Ele aparece na lista de formas
+  de pagamento que a própria plataforma monta com a configuração da loja (a mesma do checkout):
+  - WooCommerce: a API pública do carrinho;
+  - Nuvemshop: a janela de meios de pagamento do produto e a configuração de pagamento que vem junto de cada
+    produto da vitrine (página inicial, categorias);
+  - Tray: a tabela "Formas de pagamento" do produto e os ícones de pagamento que a Tray gera das formas ativas;
+  - Irroba: o simulador "Mais formas de pagamento" do produto;
+  - Shopify: `shopifyPaymentsEnabled: true` e o botão do PayPal ligado na loja;
+  - VTEX e outras: a configuração de pagamento da página (ex.: `PaymentSystemName`), quando ela cita 1 ou 2
+    gateways (uma lista com 3 ou mais é tudo o que a plataforma aceita, não o que a loja usa).
 
-  Isso só vale nas partes **técnicas** da página: o nome do gateway num texto, num link para o site dele ou numa
-  imagem **não** confirma nada. Exemplo real: a política de privacidade de vários supermercados lista "PagarMe,
-  MercadoPago, Cielo, GetNet, eRede, SafraPay". Isso é só uma lista e não diz qual eles usam.
+  O link ou formulário que manda o pagamento para o gateway também confirma (ex.: preferência do Mercado Pago,
+  `pagseguro.uol.com.br/v2/checkout/payment.html`).
+- **instalado** (`usa_alvo` = `instalado`, verde-claro) — o site **carrega** o sistema do gateway: script ou SDK
+  (ex.: `sdk.mercadopago.com/js/v2`, `assets.pagar.me`), app ou plugin (`woo-rede`, `woo-mercado-pago`…). Mas a
+  loja não mostra a lista de formas de pagamento ativas para conferir. Quase sempre é o gateway em uso, mas pode
+  ser um app instalado e desligado. Exemplo real: várias lojas Nuvemshop carregam o app do Asaas e cobram com o
+  Mercado Pago ou o Nuvem Pago. Quando a lista aparece e não tem o gateway, ele desce para "provável".
 - **selo** (`usa_alvo` = `selo`, azul) — a loja **mostra o logo/selo** do gateway na área "Formas de pagamento"
   (como no rodapé da windistribuidora), põe o banner oficial dele (ex.: o do PagSeguro) ou escreve "transações
   processadas pela Cielo". É o que a loja diz, mas o
@@ -177,7 +183,21 @@ São três níveis de certeza (na coluna `gateways`, na coluna `uso` das abas de
   sai **Vindi/Yapay (confirmado); Cielo (selo); Mercado Pago (selo)**.
 - **provável** (`usa_alvo` = `provavel`, amarelo) — indício que vale conferir:
   - o nome do gateway no texto perto de palavras de pagamento;
-  - plugin instalado, mas que não aparece entre as formas de pagamento ativas (pode estar desativado).
+  - o nome só citado no código do site, sem carregar nada do gateway ("o código do site cita…");
+  - app ou plugin instalado que não aparece entre as formas de pagamento ativas (está desligado ou só sobrou
+    instalado).
+
+**O que não é prova.** Só valem as partes técnicas da página que carregam algo ou mandam o pagamento. Estes casos
+reais davam "confirmado" antes e hoje não contam:
+
+- aviso de pré-conexão ao navegador (`dns-prefetch`, `preconnect`): as lojas Yampi e Dooca pré-conectam no Mercado
+  Pago em todas as lojas, usem ou não;
+- listas de domínios: o OpenCart lista 20 gateways entre os "sites a ignorar" da estatística, e o SDK do Facebook
+  traz uma lista de domínios permitidos;
+- o nome dentro de imagem ou fonte embutida (base64), em textos, traduções e rotas do tema;
+- link para a página comercial do gateway (ex.: `cielo.com.br/e-commerce/`) e logo hospedado no site dele;
+- a política de privacidade de vários supermercados, que lista "PagarMe, MercadoPago, Cielo, GetNet, eRede,
+  SafraPay": é só uma lista e não diz qual eles usam.
 
 **Por que o robô não entra no checkout sozinho?** Ele não cria conta nem preenche dados de ninguém. A tela de
 pagamento da maioria das plataformas só aparece depois de e-mail, CPF e endereço, e o carrinho e o checkout
@@ -197,9 +217,10 @@ continuam como selo para a próxima vez. Também dá para rodar sozinho:
 numa página logada; onde o `robots.txt` proíbe o robô no carrinho/checkout, o programa não entra lá (só você, na
 janela).
 
-Leituras feitas antes desta versão chamavam o selo de "confirmado". Ao juntar arquivos antigos, o gateway-alvo é
-corrigido pela evidência guardada. O "(confirmado)" de outros gateways nesses arquivos pode ser só selo: releia as
-lojas para separar.
+Leituras antigas chamavam de "confirmado" também o selo (antes dos três níveis) e o script ou plugin (antes dos
+quatro níveis). Ao juntar arquivos antigos, o gateway-alvo é corrigido pela evidência guardada: só selo → "selo";
+script, plugin ou endereço do gateway → "instalado". O "(confirmado)" de outros gateways nesses arquivos pode ser
+só instalado ou selo: releia as lojas para separar.
 
 ### Qual gateway faz o Pix, o cartão, o parcelado…
 
@@ -220,7 +241,7 @@ Cada meio tem sua coluna: `pix`, `cartao_credito`, `cartao_parcelado`, `cartao_d
     com o que sobra ou aparecem como opção externa, "(checkout)". O Asaas, que só funciona dentro da loja, nem
     aparece nessas formas. Exemplo real (tjatacadao.com.br): a janela tem as abas Nuvem Pago (cartão e Pix) e
     ASAAS (boleto, cartão e Pix); no checkout, cartão e Pix são do Nuvem Pago e só o **boleto** é do Asaas. A
-    planilha mostra assim, e um app que fica sem nenhuma forma de pagamento sai como "selo";
+    planilha mostra assim, e um app que fica sem nenhuma forma de pagamento sai como "instalado";
   - Tray: a tabela "Formas de pagamento" do produto e os selos "Pix - Vindi", "Cartão de Crédito - Mercado Pago".
 - **(checkout)** = o cliente vai para a página do gateway e escolhe lá (ex.: Checkout Pro do Mercado Pago).
 - **(provável)** = deduzido. Exemplos: o site diz "Pix via Mercado Pago"; a Rede aparece no site e é adquirente
@@ -238,7 +259,8 @@ Cada meio tem sua coluna: `pix`, `cartao_credito`, `cartao_parcelado`, `cartao_d
 - e ainda botão PayPal ou Pix parcelado (Pagaleve).
 
 Plataformas como Tray e Nuvemshop também oferecem o próprio meio de pagamento, e plugins antigos podem continuar
-instalados (aparecem como "provável").
+instalados: aparecem como "provável" quando a lista de formas ativas mostra que estão desligados, ou como
+"instalado" quando não dá para ver a lista.
 
 ## Bom saber
 

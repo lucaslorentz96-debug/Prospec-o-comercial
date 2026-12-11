@@ -182,13 +182,13 @@ def _anteriores(pasta: Path, abas: tuple[str, ...], dias: int | None = None):
 
 
 def _usa(alvo: str | None):
-    """Diz se uma linha de varredura anterior usa o gateway-alvo (alvo=None: qualquer gateway confirmado ou com
-    selo)."""
+    """Diz se uma linha de varredura anterior usa o gateway-alvo (alvo=None: qualquer gateway confirmado,
+    instalado ou com selo)."""
     padrao = (re.compile(r"(?:^|; )" + re.escape(alvo) + r" \(") if alvo
-              else re.compile(r"\((?:confirmado|selo)\)"))
+              else re.compile(r"\((?:confirmado|instalado|selo)\)"))
 
     def usa(r: dict) -> bool:
-        if alvo and r.get("usa_alvo") in ("sim", "selo", "provavel") and (r.get("alvo") or alvo) == alvo:
+        if alvo and r.get("usa_alvo") in ("sim", "instalado", "selo", "provavel") and (r.get("alvo") or alvo) == alvo:
             return True
         return bool(padrao.search(str(r.get("gateways") or "")))
 
@@ -197,7 +197,8 @@ def _usa(alvo: str | None):
 
 def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list[str]:
     """Lojas de varreduras anteriores (planilhas e .json em resultados/) que usam o gateway-alvo
-    (alvo=None: qualquer gateway confirmado ou com selo). Na busca por produto elas são verificadas primeiro."""
+    (alvo=None: qualquer gateway confirmado, instalado ou com selo). Na busca por produto elas são verificadas
+    primeiro."""
     pasta = pasta or CACHE.parent / "resultados"
     usa = _usa(alvo)
     nome_aba = re.sub(r"[\[\]:*?/\\]", " ", alvo or "").strip()[:31]  # aba "PagSeguro PagBank"

@@ -1,23 +1,31 @@
 """Assinaturas para detectar adquirentes/gateways de pagamento e plataformas de e-commerce.
 
-Cada assinatura tem um nível de evidência (na planilha: forte = "confirmado", média = "selo", fraca = "provável"):
-  - "forte": integração técnica (forma de pagamento ativa no checkout, plugin, script, domínio de API).
+Cada assinatura tem um nível de evidência (na planilha: ativo = "confirmado", forte = "instalado", média = "selo",
+fraca = "provável"):
+  - "ativo": o gateway está na lista de pagamentos ATIVOS que a própria plataforma monta a partir da configuração
+    da loja (ícones de pagamento da Tray, Shopify Payments ligado, botão PayPal do Shopify). As outras listas
+    (checkout do WooCommerce, janela de parcelas e vitrine da Nuvemshop, tabela da Tray, simulador da Irroba,
+    configuração de pagamento da página) e o link/formulário de pagamento do gateway são vistos no scraper.
+  - "forte": o site CARREGA o sistema do gateway (script, SDK, iframe, plugin). Prova que ele está instalado, mas
+    não que cobra: um app instalado pode estar desligado (ex.: app do Asaas na Nuvemshop com o Mercado Pago
+    cobrando).
   - "media": selo/logo na área de formas de pagamento, ou frase explícita ("processado pela Rede"): é o que a
     loja diz, mas não prova que o gateway está em uso.
-  - "fraca": só o nome citado perto de palavras como "pagamento" / "cartão".
+  - "fraca": só o nome citado perto de palavras como "pagamento" / "cartão", ou no código sem carregar nada.
 """
 import re
 
 # ---------------------------------------------------------------------------
 # Gateways / adquirentes
-# Padrões "forte" são procurados no HTML bruto (scripts, links, nomes de plugin).
+# Padrões "ativo" e "forte" são procurados no que a página carrega (endereços de scripts, iframes, formulários,
+# plugins, SDKs chamados pelo código); o nome só citado no código (listas de domínios, textos, rotas) vale "fraca".
 # Padrões "media" são procurados em atributos de imagem (src, alt, title, class).
 # ---------------------------------------------------------------------------
 GATEWAYS = {
     "Rede": {
+        "ativo": [r"pag_peq\w*?(?:e?rede|redecard)\.(?:png|gif|jpe?g|svg)"],  # ícones de pagamento da Tray
         # Só tokens técnicos inequívocos (domínio da API, plugins, gateway maxiPago da Rede).
         "forte": [
-            r"pag_peq\w*?(?:e?rede|redecard)\.(?:png|gif|jpe?g|svg)",  # ícones de pagamento da Tray
             r"userede\.com\.br",
             r"api\.userede",
             r"woo-rede",
@@ -44,55 +52,59 @@ GATEWAYS = {
         ],
     },
     "Cielo": {
-        "forte": [r"pag_peq\w*?(?:cielo)\.(?:png|gif|jpe?g|svg)", r"cielo\.com\.br", r"cieloecommerce", r"braspag\.com\.br"],
+        "ativo": [r"pag_peq\w*?(?:cielo)\.(?:png|gif|jpe?g|svg)"], "forte": [r"cielo\.com\.br", r"cieloecommerce", r"braspag\.com\.br"],
         "media": [r"(?<![a-z])cielo(?![a-z])"],
         "texto": [r"\bCielo\b"],
     },
     "Getnet": {
-        "forte": [r"pag_peq\w*?(?:getnet)\.(?:png|gif|jpe?g|svg)", r"getnet\.com\.br", r"globalgetnet"],
+        "ativo": [r"pag_peq\w*?(?:getnet)\.(?:png|gif|jpe?g|svg)"], "forte": [r"getnet\.com\.br", r"globalgetnet"],
         "media": [r"(?<![a-z])getnet(?![a-z])"],
         "texto": [r"\bGetnet\b"],
     },
     "Stone": {
-        "forte": [r"pag_peq\w*?(?:stone)\.(?:png|gif|jpe?g|svg)", r"stone\.com\.br", r"stone\.co\b"],
+        "ativo": [r"pag_peq\w*?(?:stone)\.(?:png|gif|jpe?g|svg)"], "forte": [r"stone\.com\.br", r"(?<![a-z0-9-])stone\.co\b"],
         "media": [r"(?<![a-z])stone[_-]?(?:pagamentos|logo|pay)?(?![a-z])"],
         "texto": [r"\bStone Pagamentos\b"],
     },
     "Pagar.me": {
-        "forte": [r"pag_peq\w*?(?:pagarme)\.(?:png|gif|jpe?g|svg)", r"pagar\.me", r"pagarme"],
+        "ativo": [r"pag_peq\w*?(?:pagarme)\.(?:png|gif|jpe?g|svg)"], "forte": [r"(?<![a-z0-9])pagar\.me\b", r"pagarme"],
         "media": [r"(?<![a-z])pagar[\.-]?me(?![a-z])"],
         "texto": [r"\bPagar\.me\b"],
     },
     "PagSeguro/PagBank": {
-        "forte": [r"pag_peq\w*?(?:pagseguro|pagbank)\.(?:png|gif|jpe?g|svg)", r"pagseguro\.uol\.com\.br", r"pagseguro\.com", r"pagbank\.com\.br", r"stc\.pagseguro"],
+        "ativo": [r"pag_peq\w*?(?:pagseguro|pagbank)\.(?:png|gif|jpe?g|svg)"], "forte": [r"pagseguro\.uol\.com\.br", r"pagseguro\.com", r"pagbank\.com\.br", r"stc\.pagseguro"],
         "media": [r"(?<![a-z])(?:pagseguro|pagbank)(?![a-z])"],
         "texto": [r"\b(?:PagSeguro|PagBank)\b"],
     },
     "Mercado Pago": {
-        "forte": [r"pag_peq\w*?(?:mercadopago)\.(?:png|gif|jpe?g|svg)", r"mercadopago\.com", r"sdk\.mercadopago", r"mercadopago\.js"],
+        "ativo": [r"pag_peq\w*?(?:mercadopago)\.(?:png|gif|jpe?g|svg)"], "forte": [r"mercadopago\.com", r"sdk\.mercadopago", r"mercadopago\.js"],
         "media": [r"(?<![a-z])mercado[_ -]?pago(?![a-z])"],
         "texto": [r"\bMercado ?Pago\b"],
     },
     "Nuvem Pago": {"forte": [r"nuvempago", r"nuvem-pago", r"pago\.nuvemshop"], "media": [r"(?<![a-z])nuvem[-_ ]?pago(?![a-z])"], "texto": [r"\bNuvem Pago\b"]},
     # a configuração do botão de pagamento existe em toda loja Shopify; só vale quando diz que está ligado
-    "Shopify Payments": {"forte": [r"shopifypaymentsenabled(?:\\?\"|&quot;)?\s*:\s*true"], "media": [], "texto": []},
+    "Shopify Payments": {"ativo": [r"shopifypaymentsenabled(?:\\?\"|&quot;)?\s*:\s*true"], "forte": [], "media": [],
+                         "texto": []},
     "Yampi Pay": {"forte": [r"yampi-?pay", r"checkout\.yampi"], "media": [], "texto": []},
-    "Adyen": {"forte": [r"adyen\.com", r"adyen"], "media": [r"(?<![a-z])adyen(?![a-z])"], "texto": [r"\bAdyen\b"]},
-    "EBANX": {"forte": [r"ebanx\.com", r"ebanx"], "media": [r"(?<![a-z])ebanx(?![a-z])"], "texto": [r"\bEBANX\b"]},
-    "PayPal": {"forte": [r"pag_peq\w*?(?:paypal)\.(?:png|gif|jpe?g|svg)", r"paypal\.com/sdk", r"paypalobjects\.com"], "media": [r"(?<![a-z])paypal(?![a-z])"], "texto": [r"\bPayPal\b"]},
+    "Adyen": {"forte": [r"adyen\.com", r"(?<![a-z0-9])adyen(?![a-z0-9])"], "media": [r"(?<![a-z])adyen(?![a-z])"], "texto": [r"\bAdyen\b"]},
+    "EBANX": {"forte": [r"ebanx\.com", r"(?<![a-z0-9])ebanx(?![a-z0-9])"], "media": [r"(?<![a-z])ebanx(?![a-z])"], "texto": [r"\bEBANX\b"]},
+    "PayPal": {"ativo": [r"pag_peq\w*?(?:paypal)\.(?:png|gif|jpe?g|svg)",
+                         # botão "PayPal" do Shopify: carteira ligada na loja (wallet-configs / recommended)
+                         r'"name"\s*:\s*"paypal"\s*,\s*"wallet_params"'],
+               "forte": [r"paypal\.com/sdk", r"paypalobjects\.com"], "media": [r"(?<![a-z])paypal(?![a-z])"], "texto": [r"\bPayPal\b"]},
     "Asaas": {"forte": [r"asaas\.com"], "media": [r"(?<![a-z])asaas(?![a-z])"], "texto": [r"\bAsaas\b"]},
     "Iugu": {"forte": [r"iugu\.com", r"js\.iugu"], "media": [r"(?<![a-z])iugu(?![a-z])"], "texto": [r"\bIugu\b"]},
-    "Vindi/Yapay": {"forte": [r"pag_peq(?!boleto)\w*?(?:traycheckout|yapay|vindi)\.(?:png|gif|jpe?g|svg)", r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
+    "Vindi/Yapay": {"ativo": [r"pag_peq(?!boleto)\w*?(?:traycheckout|yapay|vindi)\.(?:png|gif|jpe?g|svg)"], "forte": [r"vindi\.com\.br", r"yapay\.com\.br", r"intermediador\.yapay"], "media": [r"(?<![a-z])(?:vindi|yapay)(?![a-z])"], "texto": [r"\b(?:Vindi|Yapay)\b"]},
     "Appmax": {"forte": [r"appmax\.com\.br"], "media": [r"(?<![a-z])appmax(?![a-z])"], "texto": [r"\bAppmax\b"]},
     "PagHiper": {"forte": [r"paghiper\.com"], "media": [r"(?<![a-z])paghiper(?![a-z])"], "texto": [r"\bPagHiper\b"]},
     "Safrapay": {"forte": [r"safrapay"], "media": [r"(?<![a-z])safrapay(?![a-z])"], "texto": [r"\bSafrapay\b"]},
-    "Zoop": {"forte": [r"zoop\.ws", r"zoop\.com\.br"], "media": [], "texto": []},
+    "Zoop": {"forte": [r"(?<![a-z0-9])zoop\.ws\b", r"(?<![a-z0-9])zoop\.com\.br"], "media": [], "texto": []},
     "Moip/Wirecard": {"forte": [r"moip\.com\.br", r"wirecard"], "media": [r"(?<![a-z])(?:moip|wirecard)(?![a-z])"], "texto": [r"\b(?:Moip|Wirecard)\b"]},
     "Pagaleve (Pix parcelado)": {"forte": [r"pagaleve"], "media": [r"(?<![a-z])pagaleve(?![a-z])"], "texto": [r"\bPagaleve\b"]},
     "Koin": {"forte": [r"koin\.com\.br"], "media": [], "texto": []},
     "InfinitePay": {"forte": [r"infinitepay"], "media": [r"(?<![a-z])infinite-?pay(?![a-z])"], "texto": [r"\bInfinitePay\b"]},
     "Stripe": {"forte": [r"js\.stripe\.com", r"checkout\.stripe\.com"], "media": [], "texto": []},
-    "Efí (Gerencianet)": {"forte": [r"gerencianet\.com\.br", r"sejaefi\.com\.br", r"efipay"],
+    "Efí (Gerencianet)": {"forte": [r"gerencianet\.com\.br", r"sejaefi\.com\.br", r"(?<![a-z0-9])efipay"],
                           "media": [r"(?<![a-z])(?:gerencianet|efi-?bank|efi-?pay)(?![a-z])"],
                           "texto": [r"\b(?:Gerencianet|Efí Bank|Efí Pay)\b"]},
     "PicPay": {"forte": [r"ecommerce\.picpay\.com", r"appws\.picpay\.com"], "media": [r"(?<![a-z])picpay(?![a-z])"], "texto": [r"\bPicPay\b"]},

@@ -151,6 +151,17 @@ def _gw_do_id(i: str) -> str | None:
     return None
 
 
+def gateway_do_id(i: str) -> str | None:
+    """Gateway da lista principal pelo código ou nome de uma forma de pagamento ('adyen_cc', 'Pagarme', 'pagaleve',
+    'Mercado Pago'); bancos, bandeiras e meios ('pix', 'visa') → None."""
+    i = i.lower()
+    for gw, pat in S.WC_PAYMENT_IDS.items():
+        if re.search(pat, i):
+            return gw
+    gw = gateway_conhecido(i)
+    return gw if gw in S.GATEWAYS else None
+
+
 def meios_do_id(i: str) -> list[tuple[str, str, int]]:
     """Ex.: 'rede_credit' → [('cartao_credito', 'Rede', EXATO)]; 'woo-mercado-pago-basic' → cartão/Pix/boleto (checkout)."""
     low = i.lower()
@@ -204,6 +215,17 @@ def _slug(t: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", _sem_acento(t).lower()).strip("-")
 
 
+def _parcelas_de(d: dict) -> dict[str, tuple[int, int]]:
+    out = {}
+    for gw, tab in d.items():
+        if not isinstance(tab, dict):
+            continue
+        ns = [int(k) for k in tab if str(k).isdigit()]
+        sj = [int(k) for k, v in tab.items() if str(k).isdigit() and isinstance(v, dict) and v.get("without_interests")]
+        out[nome_gateway(gw)] = (max(ns, default=0), max(sj, default=0))
+    return out
+
+
 def nuvem_parcelas(html: str) -> dict[str, tuple[int, int]]:
     """{gateway: (máx. de parcelas, máx. sem juros)} da 1ª variação do produto."""
     for m in _NUVEM_PARC.finditer(html):
@@ -211,36 +233,75 @@ def nuvem_parcelas(html: str) -> dict[str, tuple[int, int]]:
             d = json.loads(json.loads(f'"{m.group(1)}"'))
         except ValueError:
             continue
-        if not isinstance(d, dict):
-            continue
-        out = {}
-        for gw, tab in d.items():
-            if not isinstance(tab, dict):
-                continue
-            ns = [int(k) for k in tab if str(k).isdigit()]
-            sj = [int(k) for k, v in tab.items() if str(k).isdigit() and isinstance(v, dict) and v.get("without_interests")]
-            out[nome_gateway(gw)] = (max(ns, default=0), max(sj, default=0))
-        return out
+        if isinstance(d, dict):
+            return _parcelas_de(d)
     return {}
 
 
+def nuvem_vitrine(soup) -> tuple[dict[str, list[str]], dict[str, tuple[int, int]]]:
+    """Configuração de pagamento que a Nuvemshop põe em cada produto da vitrine (atributo data-variants), em qualquer
+    página com produtos (início, categoria, até a página "não encontrada"):
+      popup_discount_visibility = {app de pagamento ATIVO: formas que ele faz} (a mesma lista da janela de parcelas);
+      installments_data         = parcelas de cada app que faz cartão.
+    Lojas com o app do Asaas instalado mas desligado não têm o Asaas aqui. Devolve ({gateway: [meios]}, parcelas)."""
+    por_gw: dict[str, list[str]] = {}
+    parcelas: dict[str, tuple[int, int]] = {}
+    for el in soup.select("[data-variants]")[:60]:
+        try:
+            variantes = json.loads(el.get("data-variants") or "")
+        except ValueError:
+            continue
+        for v in variantes if isinstance(variantes, list) else []:
+            if not isinstance(v, dict):
+                continue
+            pop = v.get("popup_discount_visibility")
+            for slug, conf in (pop.items() if isinstance(pop, dict) else ()):
+                gw = nome_gateway(str(slug).replace("-", " "))
+                ms = por_gw.setdefault(gw, [])
+                metodos = conf.get("methods") if isinstance(conf, dict) else None
+                for mt in (metodos if isinstance(metodos, (dict, list)) else ()):
+                    meio = NUVEM_METODOS.get(str(mt))
+                    if meio and meio not in ms:
+                        ms.append(meio)
+            inst = v.get("installments_data")
+            if isinstance(inst, str) and inst[:1] == "{":
+                try:
+                    d = json.loads(inst)
+                except ValueError:
+                    d = None
+                if isinstance(d, dict):
+                    for gw, (mx, sj) in _parcelas_de(d).items():
+                        a, b = parcelas.get(gw, (0, 0))
+                        parcelas[gw] = (max(a, mx), max(b, sj))
+    return por_gw, parcelas
+
+
 def nuvemshop(soup, html: str) -> tuple[list[tuple[str, str, int]], dict, dict] | None:
-    """Retorna (meios achados, parcelas por gateway, {gateway da aba: [meios]}) ou None se não for Nuvemshop."""
+    """Retorna (meios achados, parcelas por gateway, {gateway ativo: [meios]}) ou None se não for Nuvemshop.
+
+    Fontes: a janela de parcelas da página de produto (uma aba por app de pagamento) e a configuração de pagamento
+    que vem com cada produto da vitrine (nuvem_vitrine)."""
     panes = soup.select(".js-gw-tab-pane")
     parcelas = nuvem_parcelas(html) if "installments_data" in html else {}
-    if not panes and not parcelas:
+    vitrine, parc_vitrine = nuvem_vitrine(soup) if "data-variants" in html else ({}, {})
+    for gw, (mx, sj) in parc_vitrine.items():
+        a, b = parcelas.get(gw, (0, 0))
+        parcelas[gw] = (max(a, mx), max(b, sj))
+    if not panes and not parcelas and not vitrine:
         return None
     abas = {_slug(t.get("data-code", "")): t.get("data-code") for t in soup.select(".js-installments-gw-tab[data-code]")}
-    out: list[tuple[str, str, int]] = []
-    por_aba: dict[str, list[str]] = {}
+    metodos_por_gw: dict[str, list[str]] = {}
     for pane in panes:
         slug = (pane.get("id") or "").removeprefix("installment_")
         gw = nome_gateway(abas.get(_slug(slug)) or slug.replace("-", " ").strip() or "?")
-        por_aba.setdefault(gw, [])
-        metodos = []
+        metodos = metodos_por_gw.setdefault(gw, [])
         for t in pane.select('[class*="js-payment-method-title-"]'):
             metodos += [c[len("js-payment-method-title-"):] for c in (t.get("class") or [])
                         if c.startswith("js-payment-method-title-")]
+    out: list[tuple[str, str, int]] = []
+    por_aba: dict[str, list[str]] = {}
+    for gw, metodos in metodos_por_gw.items():
+        por_aba.setdefault(gw, [])
         for mt in dict.fromkeys(metodos):
             meio, nome = NUVEM_METODOS.get(mt), gw
             if not meio:
@@ -255,6 +316,18 @@ def nuvemshop(soup, html: str) -> tuple[list[tuple[str, str, int]], dict, dict] 
             out.append((meio, nome, EXATO))
             if meio not in por_aba[gw]:
                 por_aba[gw].append(meio)
+    for gw, meios in vitrine.items():  # o que a janela de parcelas não mostrou (ou a página sem a janela)
+        por_aba.setdefault(gw, [])
+        for meio in meios:
+            if gw in PARCELADORES:
+                meio = "parcelado_sem_cartao"
+            elif gw == "Personalizado" and meio in ("pix", "boleto"):
+                continue  # Pix/boleto manual: o nome certo só aparece na janela de parcelas
+            elif meio == "outros_meios":
+                continue
+            if meio not in por_aba[gw]:
+                por_aba[gw].append(meio)
+                out.append((meio, gw, EXATO))
     for gw, (mx, _sj) in parcelas.items():  # tem parcelas → aceita cartão, mesmo que o tema não mostre o título
         if mx > 1 and gw not in PARCELADORES and ("cartao_credito", gw, EXATO) not in out:
             out.append(("cartao_credito", gw, EXATO))
@@ -461,9 +534,8 @@ def preencher(res):
         for i in res._wc:
             for meio, nome, nivel in meios_do_id(i):
                 adiciona(res, meio, nome, nivel)
-    niveis = {gw: ("forte" if any(l == "forte" for l, _ in ev) else "media" if any(l == "media" for l, _ in ev)
-                   else "fraca") for gw, ev in res._gw.items()}
-    confirmados = {gw for gw, l in niveis.items() if l != "fraca"}
+    niveis = {gw: ("fraca" if all(l == "fraca" for l, _ in ev) else "visto") for gw, ev in res._gw.items()}
+    confirmados = {gw for gw, l in niveis.items() if l != "fraca"}  # ativo, instalado ou selo
     if not res._completo:
         for meio, gw in res._txt_meios:  # frases só valem para gateways achados no site
             if gw in niveis:

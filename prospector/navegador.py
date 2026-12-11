@@ -673,7 +673,7 @@ def main(argv=None):
             pass
         marca = ""
         if r.usa_alvo != "nao":
-            marca = f">> {a.alvo.upper()} {({'sim': 'CONFIRMADA', 'selo': 'só selo'}).get(r.usa_alvo, 'provável')} "
+            marca = f">> {a.alvo.upper()} {SC.ACHOU.get(r.usa_alvo, 'provável')} "
         if r.vende_produto in ("sim", "provavel"):
             marca += f"[vende {produto.nome}] "
         extra = f" | {r.gateways}" if r.gateways else ""
