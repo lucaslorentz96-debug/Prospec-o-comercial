@@ -445,6 +445,10 @@ _TEC_URL = re.compile(r"""(?:https?:)?//([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)
 _TEC_HOST_SISTEMA = re.compile(r"^(?:api|sdk|js|secure|static|assets|cdn|checkout|stc|resources|scripts|ws|3ds)"
                                r"[\w-]*\.|^provider-public-assets\.")
 _TEC_MIDIA = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm)(?:[?#]|$)")
+# endereço de imagem, fonte ou vídeo dentro da página: fica só o host (para achar a plataforma pelo host, não
+# pelo nome da pasta: img.tabsperfumes.com.br/legado-nuvemshop/….jpg é de uma loja que SAIU da Nuvemshop)
+_MIDIA_NA_PAGINA = re.compile(r"(//[a-z0-9.-]+)/[^\s\"'<>()\\]*?\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|"
+                              r"eot|mp4|webm)(?=[?#&\"'\s)\\]|$)")
 _TEC_CAMINHO_SISTEMA = re.compile(r"\.(?:m?js|css)(?:[?#]|$)|/(?:js|sdk|api|v\d+|checkout|payments?|widgets?|embed|"
                                   r"static|assets|scripts?|plugins?|modules?|antifraud|security|3ds\w*)(?:[/?#.]|$)")
 # link ou formulário que é o próprio pagamento (preferência do Mercado Pago, checkout do PagSeguro…); página de
@@ -648,8 +652,9 @@ def analyze_html(html: str, page_url: str, res: Result, produto: Produto | None 
     carrega, codigo = _tecnico(low)
     soup = BeautifulSoup(_enxuga(html, low), "lxml")
 
-    # Plataforma
-    plats = [name for name, pats in S.PLATFORMS.items() if any(re.search(p, low) for p in pats)]
+    # Plataforma (pelo host dos arquivos e pelo código; o caminho de uma imagem da própria loja não conta)
+    low_plat = _MIDIA_NA_PAGINA.sub(r"\1", low)
+    plats = [name for name, pats in S.PLATFORMS.items() if any(re.search(p, low_plat) for p in pats)]
     if plats:
         _add(res, "plataforma", sorted(plats), limit=10)
 

@@ -948,6 +948,19 @@ def test_modulo_magento_do_gateway_e_instalado():
     # paymentservicespaypal/…, achado em 7 lojas sem nenhum outro sinal do PayPal) não dizem nada
 
 
+def test_plataforma_pelo_host_e_nao_pela_pasta_da_imagem():
+    # caso real (tabsperfumes): saiu da Nuvemshop para um site próprio e guardou as fotos em "legado-nuvemshop"
+    html = ('<script src="/_next/static/chunks/main-app-9a79.js"></script>'
+            '<img src="https://img.tabsperfumes.com.br/legado-nuvemshop/legacy_product_2e79/ed6c.jpg">')
+    assert _gateways(html).plataforma == ""
+    # caso real (profeelshop, Tray): banner com "magento" no nome do arquivo
+    html = '<img src="https://images.tcdn.com.br/img/img_prod/1322217/6aee1d7aa5ac4_portadabannerdtfmagento.jpg">'
+    assert _gateways(html).plataforma == "Tray"
+    # a imagem no servidor da plataforma continua valendo
+    html = '<img src="https://dcdn-us.mitiendanube.com/stores/001/234/products/foto-1-abc.jpg">'
+    assert _gateways(html).plataforma == "Nuvemshop"
+
+
 def test_vitrine_da_nuvemshop_mostra_o_gateway_ativo():
     # caso real (universo3dsolucoes): o app do Asaas está instalado (o script carrega), mas a configuração de
     # pagamento que vem com cada produto da vitrine só tem o Mercado Pago → é ele que cobra
