@@ -1413,6 +1413,249 @@ def test_planilha_aberta_no_excel_salva_como_novo(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("*.salvando"))
 
 
+# ---------- sites já classificados em varreduras anteriores: entram na lista sem ler de novo ----------
+
+def _linha_nova(**kw) -> dict:
+    """Linha do .json de uma leitura desta versão, com o que fica guardado para reaproveitar."""
+    from prospector import nichos as N
+    linha = {"site": "https://loja.com.br/", "status": "ok", "loja_virtual": "sim", "alvo": "Cielo", "usa_alvo": "sim",
+             "evidencia_alvo": "forma de pagamento ativa no checkout (Cielo) @ https://loja.com.br/",
+             "gateways": "Cielo (confirmado); Pagar.me (selo)", "titulo": "Loja de roupas femininas",
+             "paginas_lidas": 4, "pix": "Pagar.me", "cartao_credito": "Cielo", "emails": "contato@loja.com.br",
+             "lido_em": "2026-12-15", "leitura": "completa", "nichos": {"moda": "roupa"}, "nichos_v": N.VERSAO,
+             "evidencias": {"Cielo": "forma de pagamento ativa no checkout (Cielo) @ https://loja.com.br/",
+                            "Pagar.me": "selo/imagem 'pagarme.png' @ https://loja.com.br/"}}
+    linha.update(kw)
+    return linha
+
+
+def test_leitura_guarda_o_necessario_para_reaproveitar():
+    from prospector.scraper import _scan_site, linha_json
+
+    res = Result(site="https://loja.com.br/", status="ok", _lido_em="2026-12-15", _leitura="completa")
+    res._gw = {"Cielo": [("media", "selo/imagem 'cielo' @ x"), ("ativo", "forma de pagamento ativa (Cielo) @ x")],
+               "Pagar.me": [("media", "selo/imagem 'pagarme' @ x")]}
+    classify(res, "Cielo")
+    linha = linha_json(res)
+    # a evidência de cada gateway (a mais forte primeiro), não só a do gateway procurado
+    assert linha["evidencias"] == {"Cielo": "forma de pagamento ativa (Cielo) @ x | selo/imagem 'cielo' @ x",
+                                   "Pagar.me": "selo/imagem 'pagarme' @ x"}
+    assert linha["evidencia_alvo"] == linha["evidencias"]["Cielo"]
+    assert linha["lido_em"] == "2026-12-15" and linha["leitura"] == "completa"
+    assert "nichos" not in linha and "produto_busca" not in linha  # vazio não ocupa espaço no arquivo
+    # uma loja de pet lida numa varredura de suplementos: só a página inicial, e guarda que ela é de pet
+    pagina = ('<html><head><title>Pet Feliz - ração para cachorro e gato</title></head><body>'
+              '<a href="/carrinho">carrinho</a> R$ 10,00 R$ 20,00 R$ 30,00 R$ 40,00 R$ 50,00</body></html>')
+    f = _FetcherPaginas({"https://petfeliz.com.br/": _RespPagina("https://petfeliz.com.br/", pagina)})
+    r = _scan_site(f, "petfeliz.com.br", "Cielo", True, NichoMatcher.from_arg("suplementos"))
+    assert r.status == "ok" and r.nicho == "" and r._leitura == "inicial" and len(r._lido_em) == 10
+    assert "pet" in r._nichos and "suplementos" not in r._nichos
+
+
+def test_reaproveita_a_leitura_procurando_outro_gateway():
+    from prospector.scraper import reaproveitar
+
+    r = reaproveitar(_linha_nova(), "Pagar.me")
+    assert r.usa_alvo == "selo" and r.evidencia_alvo == "selo/imagem 'pagarme.png' @ https://loja.com.br/"
+    assert r.alvo == "Pagar.me" and r._reaproveitado and r._lido_em == "2026-12-15"
+    assert r.pix == "Pagar.me" and r.emails == "contato@loja.com.br" and r.paginas_lidas == 4
+    assert r.observacao == "lido em 15/12/2026 (varredura anterior)"
+    assert reaproveitar(_linha_nova(), "Rede").usa_alvo == "nao"
+    assert reaproveitar(_linha_nova(), "todos").gateways == "Cielo (confirmado); Pagar.me (selo)"
+    # reaproveitado de novo numa terceira varredura: a nota não se repete e a data continua a da leitura
+    de_novo = reaproveitar(_linha_nova(observacao=r.observacao), "Cielo")
+    assert de_novo.observacao == "lido em 15/12/2026 (varredura anterior)" and de_novo.usa_alvo == "sim"
+    # fora do ar e "não permite robôs" valem como estão
+    assert reaproveitar({"site": "https://x.com.br/", "status": "fora_do_ar", "lido_em": "2026-12-15"},
+                        "Cielo").status == "fora_do_ar"
+
+
+def test_le_de_novo_quando_a_leitura_anterior_nao_basta():
+    from prospector.scraper import reaproveitar
+
+    assert reaproveitar(_linha_nova(status="erro: ReadTimeout"), "Cielo") is None  # falhou: não classificou
+    assert reaproveitar(_linha_nova(status="bloqueado_antibot"), "Cielo") is None
+    # só a página inicial (fora do nicho daquela varredura): sem nicho agora, toda loja é lida por inteiro
+    inicial = _linha_nova(leitura="inicial", paginas_lidas=1)
+    assert reaproveitar(inicial, "Cielo") is None
+    # ...mas numa varredura de um nicho em que ela também não entra, a leitura seria a mesma: vale
+    r = reaproveitar(inicial, "Cielo", NichoMatcher.from_arg("pet"))
+    assert r is not None and r.nicho == ""
+    assert reaproveitar(inicial, "Cielo", NichoMatcher.from_arg("moda")) is None  # é de moda: leria tudo
+    # leitura completa: o nicho vem do que ficou guardado
+    assert reaproveitar(_linha_nova(), "Cielo", NichoMatcher.from_arg("moda")).nicho == "roupa"
+    assert reaproveitar(_linha_nova(), "Cielo", NichoMatcher.from_arg("pet")).nicho == ""
+    # nicho com as suas palavras: o que o título diz basta; se não diz, a loja com o gateway é lida de novo
+    assert reaproveitar(_linha_nova(), "Cielo", NichoMatcher.from_arg("vestido,roupa")).nicho == "roupa"
+    assert reaproveitar(_linha_nova(), "Cielo", NichoMatcher.from_arg("whey,creatina")) is None
+    assert reaproveitar(_linha_nova(), "Rede", NichoMatcher.from_arg("whey,creatina")).nicho == ""  # sem Rede
+    # nichos mudaram depois da leitura: o que ficou guardado não vale mais
+    assert reaproveitar(_linha_nova(nichos_v="antiga"), "Cielo", NichoMatcher.from_arg("pet")) is None
+    # busca por produto: quem tem o gateway precisa ter o produto conferido; quem não tem, não
+    monitor = Produto("monitor")
+    assert reaproveitar(_linha_nova(), "Cielo", None, monitor, "alvo") is None
+    r = reaproveitar(_linha_nova(), "Rede", None, monitor, "alvo")
+    assert r is not None and r.vende_produto == ""
+    assert reaproveitar(_linha_nova(), "todos", None, monitor, "todos") is None  # todas conferem o produto
+    ja_conferido = _linha_nova(produto_busca="monitor", vende_produto="sim", produtos_achados="Monitor 24")
+    assert reaproveitar(ja_conferido, "Cielo", None, monitor, "alvo").vende_produto == "sim"
+    assert reaproveitar(ja_conferido, "Cielo", None, Produto("cadeira gamer"), "alvo") is None
+    # sem a busca por produto, o produto de uma busca antiga não aparece
+    assert reaproveitar(ja_conferido, "Cielo").vende_produto == ""
+
+
+def test_leitura_de_versao_antiga():
+    import json
+    import os
+    import time
+
+    from prospector import discover
+    from prospector.scraper import reaproveitar
+
+    # varredura de todas as lojas procurando Cielo, gravada pela versão anterior (sem os dados novos)
+    pasta = tmp = Path(__import__("tempfile").mkdtemp())
+    (pasta / "todas_lojas_cielo_20261201").mkdir()
+    (pasta / "todas_lojas_cielo_20261201" / "varredura.json").write_text(json.dumps([
+        {"site": "https://a.com.br/", "status": "ok", "loja_virtual": "sim", "alvo": "Cielo", "usa_alvo": "sim",
+         "evidencia_alvo": "selo/imagem 'cielo.png' @ https://a.com.br/", "gateways": "Cielo (confirmado)",
+         "paginas_lidas": 1},
+        {"site": "https://b.com.br/", "status": "ok", "loja_virtual": "sim", "alvo": "Cielo", "usa_alvo": "nao",
+         "gateways": "Pagar.me (confirmado)", "paginas_lidas": 3},
+        {"site": "https://c.com.br/", "status": "ok", "loja_virtual": "sim", "alvo": "Cielo", "usa_alvo": "nao",
+         "gateways": "", "paginas_lidas": 1},
+        {"site": "https://d.com.br/", "status": "erro: ReadTimeout", "alvo": "Cielo"},
+    ]), encoding="utf-8")
+    # varredura de suplementos: a loja fora do nicho foi lida só pela página inicial
+    (pasta / "suplementos_rede_20261210").mkdir()
+    (pasta / "suplementos_rede_20261210" / "varredura.json").write_text(json.dumps([
+        {"site": "https://e.com.br/", "status": "ok", "loja_virtual": "sim", "alvo": "Rede", "usa_alvo": "nao",
+         "gateways": "", "nicho": "", "paginas_lidas": 1},
+        {"site": "https://f.com.br/", "status": "ok", "loja_virtual": "sim", "alvo": "Rede", "usa_alvo": "nao",
+         "gateways": "", "nicho": "whey", "paginas_lidas": 1},
+    ]), encoding="utf-8")
+    try:
+        linhas = discover.classificados(None, pasta)
+        hoje = time.strftime("%Y-%m-%d")
+        assert linhas["a.com.br"]["lido_em"] == hoje and linhas["a.com.br"]["leitura"] == "completa"
+        assert linhas["e.com.br"]["leitura"] == "inicial" and linhas["e.com.br"]["nichos"] == {"suplementos": ""}
+        assert linhas["f.com.br"]["leitura"] == "completa"
+        # o "confirmado" antigo só pelo selo vira selo, como na planilha
+        assert reaproveitar(linhas["a.com.br"], "Cielo").usa_alvo == "selo"
+        # procurando Pagar.me: a leitura antiga não guardou a evidência do Pagar.me, então essa loja é lida de novo
+        assert reaproveitar(linhas["b.com.br"], "Pagar.me") is None
+        assert reaproveitar(linhas["c.com.br"], "Pagar.me").usa_alvo == "nao"
+        assert reaproveitar(linhas["d.com.br"], "Pagar.me") is None
+        assert reaproveitar(linhas["e.com.br"], "Pagar.me", NichoMatcher.from_arg("suplementos")).nicho == ""
+        assert reaproveitar(linhas["e.com.br"], "Pagar.me") is None  # sem nicho: leria a loja inteira
+        assert reaproveitar(linhas["f.com.br"], "Pagar.me", NichoMatcher.from_arg("suplementos")).nicho == "whey"
+        # leitura de mais de 6 meses não conta
+        velho = time.time() - 200 * 86400
+        os.utime(pasta / "suplementos_rede_20261210" / "varredura.json", (velho, velho))
+        assert "e.com.br" not in discover.classificados(None, pasta)
+    finally:
+        __import__("shutil").rmtree(tmp)
+
+
+def test_classificados_fica_com_a_leitura_mais_nova_que_classificou(tmp_path):
+    import json
+
+    from prospector import discover
+
+    (tmp_path / "v1").mkdir()
+    (tmp_path / "v1" / "varredura.json").write_text(json.dumps([
+        _linha_nova(site="https://a.com.br/", lido_em="2026-12-01"),
+        _linha_nova(site="https://b.com.br/", lido_em="2026-12-01"),
+        _linha_nova(site="https://www.c.com.br/", lido_em="2026-12-01"),
+    ]), encoding="utf-8")
+    (tmp_path / "v2").mkdir()
+    (tmp_path / "v2" / "varredura.json").write_text(json.dumps([
+        _linha_nova(site="https://a.com.br/", status="fora_do_ar", lido_em="2026-12-20"),  # saiu do ar depois
+        _linha_nova(site="https://b.com.br/", status="erro: ReadTimeout", lido_em="2026-12-20"),  # falhou depois
+    ]), encoding="utf-8")
+    # a cópia que uma varredura posterior gravou ao reaproveitar a leitura de d.com.br (sem o produto conferido)
+    (tmp_path / "v0").mkdir()
+    (tmp_path / "v0" / "varredura.json").write_text(json.dumps([
+        _linha_nova(site="https://d.com.br/", lido_em="2026-12-01", vende_produto="sim", produto_busca="whey"),
+    ]), encoding="utf-8")
+    (tmp_path / "v3").mkdir()
+    (tmp_path / "v3" / "varredura.json").write_text(json.dumps([
+        _linha_nova(site="https://d.com.br/", lido_em="2026-12-01", produto_busca="whey",
+                    observacao="lido em 01/12/2026 (varredura anterior)"),
+    ]), encoding="utf-8")
+    linhas = discover.classificados({"a.com.br", "b.com.br", "c.com.br", "d.com.br"}, tmp_path, dias=10_000)
+    assert linhas["a.com.br"]["status"] == "fora_do_ar"
+    assert linhas["b.com.br"]["status"] == "ok"  # uma leitura que classificou vale mais que uma falha
+    assert linhas["c.com.br"]["site"] == "https://www.c.com.br/"
+    assert linhas["d.com.br"]["vende_produto"] == "sim"  # a leitura original, não a cópia
+    assert set(discover.classificados({"a.com.br"}, tmp_path, dias=10_000)) == {"a.com.br"}
+
+
+def test_assistente_separa_ja_classificados_dos_que_faltam():
+    import iniciar
+
+    anteriores = {
+        "a.com.br": _linha_nova(site="https://a.com.br/"),  # com Cielo, leitura completa: entra direto
+        "b.com.br": _linha_nova(site="https://b.com.br/", leitura="inicial"),  # com Cielo, lida só em parte
+        "c.com.br": _linha_nova(site="https://c.com.br/", gateways="", evidencias={}, leitura="inicial",
+                                usa_alvo="nao", evidencia_alvo=""),
+        "d.com.br": _linha_nova(site="https://d.com.br/", status="erro: ReadTimeout"),
+    }
+    sites = ["a.com.br", "x.com.br", "b.com.br", "c.com.br", "d.com.br", "y.com.br", "z.com.br"]
+    reuso, antes, novos, fim = iniciar._separar(sites, anteriores, "Cielo", None, None, primeiro={"z.com.br"})
+    assert [r.site for r in reuso] == ["https://a.com.br/"]
+    assert antes == ["b.com.br", "z.com.br"]  # já usam Cielo (ou são conhecidas de planilhas): vêm primeiro
+    assert novos == ["x.com.br", "y.com.br"]
+    assert fim == ["c.com.br", "d.com.br"]  # lidos antes sem Cielo, que precisam de nova leitura
+
+
+def test_varredura_le_so_os_sites_novos(af, tmp_path, monkeypatch):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    from prospector import scraper as SC
+
+    lidos = []
+
+    def scan_falso(site, alvo, *args):
+        lidos.append(site)
+        r = Result(site=site, status="ok", alvo=alvo, loja_virtual="sim", _lido_em="2026-12-22",
+                   _leitura="completa", usa_alvo="sim", gateways="Pagar.me (confirmado)",
+                   evidencia_alvo="forma de pagamento ativa (Pagar.me)")
+        r._evidencias = {"Pagar.me": r.evidencia_alvo}
+        return r
+
+    monkeypatch.setattr(SC, "scan_site", scan_falso)
+    monkeypatch.setattr(SC, "ProcessPoolExecutor", ThreadPoolExecutor)
+    anterior = SC.reaproveitar(_linha_nova(site="https://a.com.br/", gateways="Pagar.me (confirmado)",
+                                           evidencias={"Pagar.me": "forma de pagamento ativa (Pagar.me) @ x"}),
+                               "Pagar.me")
+    so_cielo = _linha_nova(site="https://c.com.br/", gateways="Cielo (confirmado)",
+                           evidencias={"Cielo": "forma de pagamento ativa no checkout (Cielo) @ x"})
+    sem_pagarme = SC.reaproveitar(so_cielo, "Pagar.me")
+    assert sem_pagarme.usa_alvo == "nao"
+    lista = tmp_path / "sites.txt"
+    lista.write_text("a.com.br\nb.com.br\nc.com.br\n", encoding="utf-8")
+    saida = tmp_path / "varredura"
+    # a mesma busca rodou antes hoje, na mesma pasta: o arquivo dela fica guardado ao lado
+    (tmp_path / "varredura.json").write_text(json.dumps([so_cielo]), encoding="utf-8")
+    erros = _captura(SC.main, [str(lista), "--alvo", "Pagar.me", "--so-lojas", "--tela-so-alvo", "-w", "2",
+                              "-o", str(saida), "--formatos", "json", "--sem-repetir"],
+                     anteriores=[anterior, sem_pagarme])
+    assert lidos == ["https://b.com.br/"]  # a.com.br e c.com.br já estavam classificados: não foram lidos de novo
+    linhas = {r["site"]: r for r in json.loads((tmp_path / "varredura.json").read_text(encoding="utf-8"))}
+    # c.com.br (sem Pagar.me) não entra na planilha: não é copiado, continua no arquivo em que foi lido
+    assert set(linhas) == {"https://a.com.br/", "https://b.com.br/"}
+    guardado = [p for p in tmp_path.glob("varredura_*.json")]
+    assert len(guardado) == 1 and "c.com.br" in guardado[0].read_text(encoding="utf-8")
+    a = linhas["https://a.com.br/"]
+    assert a["lido_em"] == "2026-12-15" and a["observacao"] == "lido em 15/12/2026 (varredura anterior)"
+    assert a["usa_alvo"] == "sim" and a["evidencias"] == {"Pagar.me": "forma de pagamento ativa (Pagar.me) @ x"}
+    assert linhas["https://b.com.br/"]["lido_em"] == "2026-12-22"
+    linha_a = next(x for x in erros.splitlines() if "https://a.com.br/" in x)
+    assert "PAGAR.ME CONFIRMADA" in linha_a and linha_a.rstrip().endswith("[lido em 15/12/2026]")
+    assert "2 lojas com Pagar.me confirmada; reaproveitados de varreduras anteriores, sem ler de novo: 2" in erros
+
+
 if __name__ == "__main__":  # python tests/test_deteccao.py  (o mesmo que: python -m pytest tests)
     sys.exit(pytest.main([__file__, "-q"]))
 

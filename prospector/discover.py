@@ -131,26 +131,31 @@ def host(site) -> str:
     return urlparse(s if "//" in s else "//" + s).netloc.removeprefix("www.")
 
 
-def _anteriores(pasta: Path, abas: tuple[str, ...], dias: int | None = None):
+def _recentes(pasta: Path, padrao: str, dias: int | None = None) -> list[Path]:
+    """Arquivos salvos nos últimos `dias` dias (todos, sem `dias`), os mais recentes primeiro."""
+    desde = time.time() - dias * 86400 if dias else 0
+    achados = []
+    for arq in pasta.glob(padrao):
+        try:
+            quando = arq.stat().st_mtime
+        except OSError:
+            continue
+        if quando >= desde:
+            achados.append((-quando, arq))
+    return [arq for _, arq in sorted(achados)]
+
+
+def _anteriores(pasta: Path, abas: tuple[str, ...], dias: int | None = None, jsons: bool = True):
     """Linhas (dict) das varreduras anteriores em resultados/: os .json de cada varredura (mais recentes
-    primeiro), os .csv e as abas `abas` das planilhas .xlsx. dias: só arquivos salvos nesse período."""
+    primeiro; jsons=False pula, quando já foram lidos por classificados), os .csv e as abas `abas` das
+    planilhas .xlsx. dias: só arquivos salvos nesse período."""
     import csv
     import json
 
-    desde = time.time() - dias * 86400 if dias else 0
-
     def arquivos(padrao):
-        achados = []
-        for arq in pasta.glob(padrao):
-            try:
-                quando = arq.stat().st_mtime
-            except OSError:
-                continue
-            if quando >= desde:
-                achados.append((-quando, arq))
-        return [arq for _, arq in sorted(achados)]
+        return _recentes(pasta, padrao, dias)
 
-    for arq in arquivos("*/*.json"):
+    for arq in arquivos("*/*.json") if jsons else []:
         try:
             linhas = json.loads(arq.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -216,16 +221,17 @@ def lojas_conhecidas(alvo: str | None = None, pasta: Path | None = None) -> list
 SEM_VOLTA = ("fora_do_ar", "http_404", "http_410", "bloqueado_robots")
 
 
-def ja_lidos(alvo: str | None = None, pasta: Path | None = None, dias: int = 180) -> set[str]:
+def ja_lidos(alvo: str | None = None, pasta: Path | None = None, dias: int = 180, jsons: bool = True) -> set[str]:
     """Sites das varreduras dos últimos `dias` dias que não interessam de novo: lidos sem o gateway-alvo
     (sem alvo: lidos e que não são loja virtual), fora do ar ou que não permitem robôs. O assistente deixa
     esses sites para o fim da fila, para o tempo da varredura ir para sites ainda não lidos.
-    Um site com uma leitura que interessa (em qualquer arquivo) não entra."""
+    Um site com uma leitura que interessa (em qualquer arquivo) não entra. jsons=False: só as planilhas e os
+    .csv (os .json já passaram por classificados)."""
     pasta = pasta or CACHE.parent / "resultados"
     usa = _usa(alvo)
     fora, dentro = set(), set()
     # as planilhas não dizem se o site é loja: sem alvo, só os .json/.csv contam
-    for r in _anteriores(pasta, ("Todos",) if alvo else (), dias):
+    for r in _anteriores(pasta, ("Todos",) if alvo else (), dias, jsons):
         h = host(r.get("site"))
         status = str(r.get("status") or "")
         if not h:
@@ -239,6 +245,90 @@ def ja_lidos(alvo: str | None = None, pasta: Path | None = None, dias: int = 180
         else:
             fora.add(h)
     return fora - dentro
+
+
+def _classificou(r: dict) -> bool:
+    """A leitura disse o que o site é (lido, fora do ar, sem página inicial, não permite robôs), e não falhou."""
+    status = str(r.get("status") or "")
+    return status == "ok" or status in SEM_VOLTA
+
+
+def _vale(r: dict) -> tuple:
+    """Para escolher entre duas leituras do mesmo site: a que classificou, depois a mais nova; na mesma data, a
+    original, e não a cópia gravada por uma varredura que a reaproveitou (a cópia pode ter perdido o produto
+    conferido, que não valia para aquela busca)."""
+    return _classificou(r), str(r["lido_em"]), "(varredura anterior)" not in str(r.get("observacao") or "")
+
+
+def _contexto(arq: Path, linhas: list) -> dict:
+    """O que a pasta e o arquivo de uma varredura de versão antiga dizem dela (a pasta é
+    <nicho ou produto>_<gateway>_<data>): se tinha nicho, e qual, ou se lia todas as lojas por inteiro."""
+    nome = re.sub(r"_(?:todos_gateways|[a-z0-9]+)_\d{8}$", "", arq.parent.name)
+    com_produto = any(isinstance(r, dict) and r.get("vende_produto") for r in linhas)
+    com_nicho = any(isinstance(r, dict) and r.get("nicho") for r in linhas)
+    return {"nicho": nome if nome in NICHOS and not com_produto else None,
+            # sem nicho (todas as lojas ou busca por produto): toda loja foi lida por inteiro
+            "sem_filtro": nome == "todas_lojas" or (com_produto and not com_nicho)}
+
+
+def _completa_antiga(r: dict, ctx: dict, data: str):
+    """Leitura de uma versão antiga, sem os dados para reaproveitar: deduz o que dá (data do arquivo, se a loja
+    foi lida por inteiro, o nicho daquela varredura, a evidência do gateway procurado)."""
+    r["lido_em"] = data
+    if r.get("status") != "ok":
+        return
+    loja = r.get("loja_virtual") == "sim"
+    try:
+        paginas = int(r.get("paginas_lidas") or 0)
+    except (TypeError, ValueError):
+        paginas = 0
+    # leu as páginas extras: passou de 1 página, ou a loja era do nicho, ou a varredura não tinha nicho
+    completa = loja and (paginas >= 2 or bool(r.get("nicho")) or ctx["sem_filtro"])
+    r["leitura"] = "completa" if completa else "inicial"
+    if ctx["nicho"] and loja:
+        r["nichos"] = {ctx["nicho"]: r.get("nicho") or ""}
+    alvo = str(r.get("alvo") or "")
+    if alvo and alvo.lower() not in ("todos", "qualquer") and r.get("evidencia_alvo"):
+        r["evidencias"] = {alvo: r["evidencia_alvo"]}
+
+
+def classificados(hosts: set[str] | None = None, pasta: Path | None = None, dias: int = 180) -> dict[str, dict]:
+    """A leitura mais recente de cada site nas varreduras dos últimos `dias` dias (os .json das pastas de
+    resultados/), para a varredura nova reaproveitar sem ler o site de novo (ver scraper.reaproveitar).
+    hosts: só esses sites (economiza memória). Uma leitura que classificou o site (lido, fora do ar, sem página
+    inicial, não permite robôs) vale mais que uma falha (lento, recusou o robô); entre duas, a mais nova.
+    A data é a da leitura: um site reaproveitado não fica "novo" de novo ao ser gravado na varredura seguinte."""
+    import json
+
+    pasta = pasta or CACHE.parent / "resultados"
+    limite = time.strftime("%Y-%m-%d", time.localtime(time.time() - dias * 86400))
+    melhor: dict[str, dict] = {}
+    for arq in _recentes(pasta, "*/*.json", dias):
+        try:
+            data = time.strftime("%Y-%m-%d", time.localtime(arq.stat().st_mtime))
+            linhas = json.loads(arq.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(linhas, list):
+            continue
+        ctx = None
+        for r in linhas:
+            if not isinstance(r, dict):
+                continue
+            h = host(r.get("site"))
+            if not h or (hosts is not None and h not in hosts):
+                continue
+            if not r.get("lido_em"):  # leitura de uma versão antiga do programa
+                if ctx is None:
+                    ctx = _contexto(arq, linhas)
+                _completa_antiga(r, ctx, data)
+            if str(r["lido_em"]) < limite:
+                continue
+            atual = melhor.get(h)
+            if atual is None or _vale(r) > _vale(atual):
+                melhor[h] = r
+        del linhas
+    return melhor
 
 
 def crux_camadas(pais: str = "br", mes: str | None = None, nicho: NichoMatcher | None = None,

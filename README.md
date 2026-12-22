@@ -34,10 +34,12 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
      - **Busca ampla**: também sites sem essas palavras no nome (centenas de milhares; você escolhe quantos).
        Os `.shop`/`.store` vêm primeiro;
      - **Minha lista** (`.txt`, um site por linha);
-   - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela). Sites que
-     varreduras dos últimos 6 meses já leram e que não interessam (com um gateway só: os que não usam esse
-     gateway; com todos: os que não são loja) ficam para o **fim da fila**, e o número sugerido conta só os
-     outros. Assim o tempo vai para sites ainda não lidos. As varreduras anteriores são as da pasta `resultados`;
+   - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela). Os sites
+     que as varreduras dos últimos 6 meses **já classificaram** não são lidos de novo: entram direto na lista e
+     na planilha, com o resultado daquela leitura (a coluna `observacao` diz "lido em 15/12/2026 (varredura
+     anterior)"), e o número de sites a verificar conta só os outros. Vale também procurando **outro gateway**:
+     cada leitura guarda o que achou de todos os gateways, não só do procurado. As varreduras anteriores são
+     as da pasta `resultados`. Veja abaixo quando um site já lido é lido de novo;
    - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`. Pode **rolar a janela para cima** para ver as lojas já
@@ -51,7 +53,36 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
    O que aconteceu ao fechar fica anotado em `dados\ultimo_fechamento.txt`.
 
 A primeira execução instala as dependências e baixa a lista de sites (precisa de internet).
-Velocidade: cerca de 200 sites por minuto (lojas fora do nicho são checadas só pela página inicial).
+Velocidade: cerca de 200 sites por minuto (lojas fora do nicho são checadas só pela página inicial). Os sites já
+classificados nos últimos 6 meses não contam: entram na hora.
+
+## Sites já classificados (não são lidos de novo)
+
+Cada leitura fica guardada com a data, o que a loja tem de cada gateway, os meios de pagamento, os nichos em
+que ela entra e se o site foi lido por inteiro. Uma varredura nova, com qualquer gateway, usa essa leitura se
+ela tiver menos de 6 meses: o site entra na planilha **sem ser lido de novo**, e o tempo vai para os sites
+nunca lidos. Na tela, as lojas que vieram de uma leitura anterior aparecem com `[lido em 15/12/2026]`.
+Fora do ar, sem página inicial e "não permite robôs" também valem como estão.
+
+O site é **lido de novo** quando a leitura anterior não basta para a busca de agora:
+
+- a leitura falhou (não respondeu a tempo, recusou o robô, erro): esses vão para o **fim da fila**;
+- a loja foi lida só pela página inicial (estava fora do nicho daquela varredura) e esta varredura leria as
+  outras páginas (sem nicho, ou a loja é do nicho de agora);
+- na busca por produto, a loja tem o gateway procurado e o produto ainda não foi conferido nela (com
+  "todos os gateways", toda loja confere o produto);
+- não dá para saber se a loja com o gateway é do nicho de agora (nicho com as suas próprias palavras, que
+  não aparecem no endereço, no título nem na descrição);
+- leituras feitas pela versão anterior do programa, procurando outro gateway, não guardaram a prova dos outros
+  gateways: as lojas que têm o gateway de agora são lidas de novo (e vêm primeiro na fila). As outras entram
+  direto. Um "confirmado" antigo que só tinha o selo ou o script do gateway entra como "só selo" ou
+  "instalado", como na planilha.
+
+O arquivo de cada varredura (`varredura.json`) guarda o que ela leu e, dos reaproveitados, só os que entram na
+planilha; os outros continuam no arquivo da varredura em que foram lidos. Assim, varrer de novo uma lista de
+centenas de milhares de sites não copia a lista inteira a cada vez. Se você roda a mesma busca de novo no
+mesmo dia (mesma pasta), o arquivo da anterior fica guardado ao lado, como `varredura_<data>_<hora>.json`.
+Numa lista enorme, a planilha é refeita a cada 500 sites, mas sem gastar mais de ~5% do tempo salvando.
 
 ## Busca por produto (ex.: monitor)
 
@@ -101,10 +132,10 @@ No fim de cada etapa, a tela mostra quantos sites não foram lidos e por quê:
 | Motivo na tela | O que o programa faz |
 |---|---|
 | **recusaram o robô** (verificação "não sou robô", erro 403/429) | abre no navegador, se você ligou essa opção (veja abaixo) |
-| **fora do ar** (o endereço não existe, o servidor não responde, ex.: Cloudflare 523 ou 409, ou não há página inicial) | nada a fazer: nas próximas varreduras, esses sites ficam no fim da fila. Uma falha momentânea do DNS (internet caiu, roteador sobrecarregado) não conta como fora do ar |
+| **fora do ar** (o endereço não existe, o servidor não responde, ex.: Cloudflare 523 ou 409, ou não há página inicial) | nada a fazer: nas próximas varreduras (por 6 meses), esses sites entram como fora do ar sem tentar de novo. Uma falha momentânea do DNS (internet caiu, roteador sobrecarregado) não conta como fora do ar |
 | **não responderam a tempo** / **erro no servidor** | 2ª tentativa, mais devagar; se continuar lento, o navegador tenta |
 | **certificado de segurança com problema** | usa os certificados do Windows, os mesmos do Edge/Chrome; se ainda falhar, tenta o endereço sem `https` |
-| **não permitem robôs** (robots.txt) | respeita; nas próximas varreduras, ficam no fim da fila |
+| **não permitem robôs** (robots.txt) | respeita; nas próximas varreduras (por 6 meses), entram assim sem tentar de novo |
 
 As etapas, nesta ordem:
 
@@ -355,7 +386,9 @@ python tests/test_deteccao.py
 - **`scraper`**: `--alvo` (padrão `todos`; ou um gateway, ex.: `Rede`), `--nicho`, `--produto`,
   `--produto-quando alvo|todos`, `--so-lojas`, `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`,
   `--formatos csv,xlsx,json`, `--sem-repetir` (sem 2ª tentativa), `--navegador`, `--navegador-oculto`,
-  `--navegador-espera 90`, `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado).
+  `--navegador-espera 90`, `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado),
+  `--reaproveitar [DIAS]` (sites já classificados nas varreduras dos últimos DIAS dias, padrão 180, das pastas
+  de `resultados/` entram na saída sem ler de novo; o assistente faz isso sempre).
 - **`navegador`**: reabre os bloqueados de um `.json`, de uma planilha (aba "Verificar manualmente") ou de uma
   lista `.txt`; `--alvo`, `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
 - **`compilar`**: sem `--alvo`, cria o Resumo e uma aba para cada gateway; com `--alvo Rede`, as abas

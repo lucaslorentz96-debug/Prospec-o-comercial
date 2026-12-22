@@ -40,7 +40,10 @@ import requests
 from bs4 import BeautifulSoup
 
 from . import ao_fechar as AF
+from . import compilar as C
+from . import discover as D
 from . import meios as M
+from . import nichos as N
 from . import produto as P
 from . import signatures as S
 from .nichos import NichoMatcher
@@ -118,6 +121,14 @@ class Result:
     _prod_txt: int = 0  # vezes que o produto aparece no texto das páginas lidas
     _wc_store: bool = False  # WooCommerce com a API pública da loja (/wp-json/wc/store)
     _busca_form: tuple | None = None  # caixa de busca da loja: (endereço, campo, outros campos); () = não tem
+    # Guardados no .json para uma varredura futura usar esta leitura sem ler o site de novo (ver reaproveitar)
+    _lido_em: str = ""  # data da leitura (AAAA-MM-DD)
+    _leitura: str = ""  # "completa" (leu as páginas extras) ou "inicial" (só a página inicial: fora do nicho, não é loja)
+    _nichos: dict = field(default_factory=dict, repr=False)  # nichos pré-definidos em que a loja entra → termos
+    _nichos_v: str = ""  # versão da lista de nichos usada em _nichos
+    _evidencias: dict = field(default_factory=dict, repr=False)  # gateway → evidência (como em evidencia_alvo)
+    _produto_busca: str = ""  # a busca por produto a que vende_produto responde
+    _reaproveitado: bool = False  # veio de uma varredura anterior: não foi lido agora
 
 
 def normalize(site: str) -> str:
@@ -1005,11 +1016,13 @@ def classify(res: Result, alvo: str):
     levels = {gw: nivel_de(ev) for gw, ev in res._gw.items()}
     res.gateways = "; ".join(f"{gw} ({ROTULO[lvl]})" for gw, lvl in sorted(levels.items(), key=lambda x: (NIVEL[x[1]], x[0])))
     res.alvo = alvo
+    # a evidência mais forte primeiro: é ela que explica o nível. Fica guardada a de todos os gateways: uma
+    # varredura futura procurando outro gateway usa esta leitura sem ler o site de novo
+    res._evidencias = {gw: " | ".join(dict.fromkeys(e for _, e in sorted(ev, key=lambda x: NIVEL[x[0]])[:3]))
+                       for gw, ev in res._gw.items()}
     if alvo in levels:
         res.usa_alvo = USO[levels[alvo]]
-        # a evidência mais forte primeiro: é ela que explica o nível
-        melhores = sorted(res._gw[alvo], key=lambda x: NIVEL[x[0]])
-        res.evidencia_alvo = " | ".join(dict.fromkeys(e for _, e in melhores[:3]))
+        res.evidencia_alvo = res._evidencias[alvo]
     M.preencher(res)
 
 
@@ -1027,6 +1040,7 @@ def _confere_produto(f, res: Result, produto: Produto | None, quando: str):
     """Busca por produto: só nas lojas que usam o gateway-alvo (quando="alvo") ou em todas (quando="todos")."""
     if produto is None or (quando == "alvo" and res.usa_alvo == "nao"):
         return
+    res._produto_busca = produto.texto
     try:
         P.verificar(f, res, produto, profundo=quando == "alvo")
     except Exception as e:  # nunca perde a loja por causa da busca do produto
@@ -1037,7 +1051,7 @@ def _confere_produto(f, res: Result, produto: Produto | None, quando: str):
 def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMatcher | None,
                produto: Produto | None = None, produto_quando: str = "alvo") -> Result:
     url = normalize(site)
-    res = Result(site=url, alvo=alvo)
+    res = Result(site=url, alvo=alvo, _lido_em=time.strftime("%Y-%m-%d"))
     r = None
     candidates = [url]
     if not urlparse(url).netloc.startswith("www."):
@@ -1081,6 +1095,7 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
     if not antibot and _e_xml(r, html):
         res.status, res.loja_virtual, res.paginas_lidas = "ok", "nao", 1
         res.observacao = "o endereço responde um arquivo XML, não uma página"
+        res._leitura = "completa"  # não há mais o que ler
         classify(res, alvo)
         return res
     text, links = analyze_html(html, r.url, res, produto)
@@ -1097,13 +1112,19 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
     res.paginas_lidas = 1
     is_store = bool(res.plataforma) or bool(ECOMMERCE_HINTS.search(html)) or len(re.findall(r"R\$\s?\d", html)) >= 5
     res.loja_virtual = "sim" if is_store else "nao"
+    if is_store:  # os nichos em que a loja entra: uma varredura futura de outro nicho não precisa ler de novo
+        res._nichos, res._nichos_v = N.da_pagina(url, res.titulo, res.descricao, text), N.VERSAO
+        if nicho is not None and nicho.nome == "personalizado":
+            res._nichos[nicho.chave] = res.nicho
     if so_lojas and not is_store:
+        res._leitura = "inicial"
         classify(res, alvo)
         return res
     # WordPress/WooCommerce: 2 leituras rápidas e muito precisas — vale para toda loja, do nicho ou não
     if "WooCommerce" in res.plataforma or "wp-content" in html:
         _check_wp_json(f, r.url, res)
     # páginas extras (pagamento, institucional, produto): só para lojas do nicho
+    res._leitura = "completa" if nicho is None or res.nicho else "inicial"
     if nicho is None or res.nicho:
         for extra in links:
             time.sleep(DELAY_SAME_SITE)
@@ -1191,17 +1212,29 @@ def grava_json(caminho: str | Path, dados) -> None:
             pass
 
 
-def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] = ("csv", "xlsx", "json")):
+def linha_json(r: Result) -> dict:
+    """A linha do .json: as colunas e, por último, o que uma varredura futura precisa para reaproveitar a
+    leitura (data, se leu o site inteiro, nichos, a evidência de cada gateway, a busca por produto)."""
+    row = {k: getattr(r, k) for k in FIELDS}
+    extras = (("lido_em", r._lido_em), ("leitura", r._leitura), ("nichos", r._nichos), ("nichos_v", r._nichos_v),
+              ("evidencias", r._evidencias), ("produto_busca", r._produto_busca))
+    row.update((k, v) for k, v in extras if v)
+    return row
+
+
+def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] = ("csv", "xlsx", "json"),
+                  filtro=None):
+    """filtro: quais resultados gravar (ex.: só os reaproveitados que entram na planilha)."""
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
     with _TRAVA_JSON:  # a foto da lista e a gravação juntas: a última gravação é sempre a mais nova
-        rows = [{k: getattr(r, k) for k in FIELDS} for r in list(results)]
+        rows = [linha_json(r) for r in list(results) if filtro is None or filtro(r)]
         rows.sort(key=lambda x: (ORDEM_USO.get(x["usa_alvo"], 4), not x["nicho"], x["status"] != "ok", x["site"]))
         if "json" in formatos:
             grava_json(prefix + ".json", rows)
     if "csv" not in formatos:
         return
     with open(prefix + ".csv", "w", newline="", encoding="utf-8-sig") as fh:
-        w = csv.DictWriter(fh, fieldnames=FIELDS)
+        w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
     try:
@@ -1324,6 +1357,168 @@ def _ignora_ctrl_c():
 
 def _melhor(novo: Result, velho: Result) -> Result:
     return novo if novo.status == "ok" or velho.status != "ok" else velho
+
+
+# ---------- leituras de varreduras anteriores: entram na lista sem ler o site de novo ----------
+
+_NIVEL_DA_LINHA = re.compile(r"^(.+?) \((confirmado|instalado|selo|provável|forte|media|fraca)\)$")
+# rótulo da coluna gateways → usa_alvo (forte/media/fraca: leituras de antes dos níveis de hoje)
+_USO_DO_ROTULO = {"confirmado": "sim", "instalado": "instalado", "selo": "selo", "provável": "provavel",
+                  "forte": "sim", "media": "selo", "fraca": "provavel"}
+_ROTULO_DO_USO = {"sim": "confirmado", "instalado": "instalado", "selo": "selo", "provavel": "provável"}
+_NOTA_ANTERIOR = re.compile(r"(?:^|; )lido em \d{2}/\d{2}/\d{4} \(varredura anterior\)")
+
+
+def data_br(iso: str) -> str:
+    """2026-12-15 → 15/12/2026."""
+    return "/".join(reversed(iso.split("-"))) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso or "") else iso or ""
+
+
+def _da_linha(linha: dict) -> Result:
+    """Result a partir de uma linha do .json, com o que foi guardado para reaproveitar a leitura."""
+    kw = {}
+    for k in FIELDS:
+        v = linha.get(k)
+        if v is None:
+            continue
+        if k == "paginas_lidas":
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                v = 0
+        kw[k] = v if k == "paginas_lidas" else str(v)
+    r = Result(**kw)
+    r._lido_em = str(linha.get("lido_em") or "")
+    r._leitura = str(linha.get("leitura") or "")
+    r._nichos = dict(linha.get("nichos") or {})
+    r._nichos_v = str(linha.get("nichos_v") or "")
+    r._evidencias = dict(linha.get("evidencias") or {})
+    r._produto_busca = str(linha.get("produto_busca") or "")
+    return r
+
+
+_COM_NIVEL = re.compile(r"\((?:confirmado|instalado|selo|provável|forte|media|fraca)\)")
+
+
+def vai_para_a_planilha(r: Result, todos: bool) -> bool:
+    """Entra nas abas principais da planilha: usa o gateway-alvo (com todos: tem algum gateway, ou vende o
+    produto). Os reaproveitados que não entram não são gravados de novo: continuam no arquivo da varredura em que
+    foram lidos (assim cada varredura de uma lista enorme não copia a lista inteira)."""
+    if not todos:
+        return r.usa_alvo != "nao"
+    return bool(_COM_NIVEL.search(r.gateways)) or r.vende_produto in ("sim", "provavel")
+
+
+def guarda_anterior(json_saida: Path) -> bool:
+    """Antes de uma varredura que reaproveita leituras gravar na mesma pasta (a mesma busca no mesmo dia): o
+    arquivo da varredura anterior fica guardado ao lado (varredura_20261222_101500.json), porque as leituras dele
+    que não entram na planilha não são copiadas para o arquivo novo. False se não deu para guardar."""
+    if not json_saida.exists():
+        return True
+    try:
+        quando = time.strftime("%Y%m%d_%H%M%S", time.localtime(json_saida.stat().st_mtime))
+    except OSError:
+        return False
+    destino = json_saida.with_name(f"{json_saida.stem}_{quando}.json")
+    n = 2
+    while destino.exists():
+        destino = json_saida.with_name(f"{json_saida.stem}_{quando}_{n}.json")
+        n += 1
+    try:
+        os.replace(json_saida, destino)
+        return True
+    except OSError:  # Windows: arquivo aberto em outro programa (antivírus): copia
+        try:
+            shutil.copy2(json_saida, destino)
+            return True
+        except OSError:
+            return False
+
+
+def _anterior(r: Result) -> Result:
+    r._reaproveitado = True
+    obs = _NOTA_ANTERIOR.sub("", r.observacao).strip("; ")
+    r.observacao = "; ".join(x for x in (obs, f"lido em {data_br(r._lido_em)} (varredura anterior)") if x)
+    return r
+
+
+def reaproveitar(linha: dict, alvo: str, nicho: NichoMatcher | None = None, produto: Produto | None = None,
+                 quando: str = "alvo", so_lojas: bool = True) -> Result | None:
+    """A leitura de uma varredura anterior (linha do .json, ver discover.classificados) valendo para esta
+    varredura, sem ler o site de novo. O gateway procurado pode ser outro: o nível e a evidência dele saem do
+    que a leitura guardou de cada gateway. Fora do ar, sem página inicial e "não permite robôs" valem como estão.
+
+    None quando a leitura anterior não basta para o que esta varredura procura (aí o site é lido de novo):
+    - falhou (lento, recusou o robô, erro): não chegou a classificar o site;
+    - leu só a página inicial (a loja estava fora do nicho daquela varredura) e esta leria as páginas extras
+      (sem nicho, ou a loja é do nicho desta);
+    - não dá para saber se a loja é do nicho desta varredura, e isso muda a planilha (a loja tem o gateway) ou
+      a leitura;
+    - esta varredura confere o produto nessa loja e a anterior não conferiu este produto;
+    - leitura de uma versão antiga do programa, feita procurando outro gateway, sem a evidência do gateway
+      desta (poucos sites: os que têm esse gateway)."""
+    status = str(linha.get("status") or "")
+    if (status != "ok" and status not in D.SEM_VOLTA) or not linha.get("lido_em"):
+        return None
+    todos = alvo.lower() in TODOS
+    r = _da_linha(linha)
+    r.alvo = alvo
+    niveis: dict[str, str] = {}
+    for parte in r.gateways.split("; "):
+        m = _NIVEL_DA_LINHA.match(parte.strip())
+        if m:
+            niveis[m.group(1)] = _USO_DO_ROTULO[m.group(2)]
+    r.usa_alvo, r.evidencia_alvo = "nao", ""
+    if not todos and alvo in niveis:
+        ev = r._evidencias.get(alvo)
+        if not ev:
+            return None
+        uso = niveis[alvo]
+        # leituras antigas chamavam de "confirmado" o que hoje é selo ou instalado (o mesmo ajuste da planilha)
+        if uso == "sim" and C._so_selo(ev):
+            uso = "selo"
+        elif uso == "sim" and C._so_instalado(ev):
+            uso = "instalado"
+        if uso != niveis[alvo]:
+            partes = r.gateways.split("; ")
+            for i, parte in enumerate(partes):
+                m = _NIVEL_DA_LINHA.match(parte.strip())
+                if m and m.group(1) == alvo:
+                    partes[i] = f"{alvo} ({_ROTULO_DO_USO[uso]})"
+            r.gateways = "; ".join(partes)
+        r.usa_alvo, r.evidencia_alvo = uso, ev
+    if status != "ok":  # fora do ar, sem página inicial, não permite robôs
+        r.nicho = r.vende_produto = r.produtos_achados = ""
+        return _anterior(r)
+    loja = r.loja_virtual == "sim"
+    completa = r._leitura == "completa"
+    relevante = bool(niveis) if todos else r.usa_alvo != "nao"  # entra na planilha
+    if not loja and not (so_lojas or completa):
+        return None  # esta varredura também aprofunda os sites que não parecem loja
+    if nicho is None:
+        r.nicho = ""
+        if loja and not completa:
+            return None  # esta varredura lê as páginas extras de toda loja; a anterior leu só a página inicial
+    else:
+        sabe = N.conhecido(r._nichos, r._nichos_v, nicho.chave)
+        if sabe is None:  # pelo endereço, título e descrição (o texto da página não fica guardado)
+            sabe = nicho.match(r.site, r.titulo, r.descricao, "") or None
+        if sabe is None:
+            if relevante or (loja and not completa):
+                return None  # não dá para saber se é do nicho
+            sabe = ""
+        r.nicho = sabe
+        if loja and sabe and not completa:
+            return None  # é do nicho: esta varredura leria as páginas extras
+    if produto is None:
+        r.vende_produto = r.produtos_achados = ""
+    elif r._produto_busca == produto.texto and r.vende_produto in ("sim", "provavel", "nao"):
+        pass  # a varredura anterior já conferiu este produto nesta loja
+    elif (loja or not so_lojas) and (quando == "todos" or r.usa_alvo != "nao"):
+        return None  # esta varredura confere o produto nessa loja
+    else:
+        r.vende_produto = r.produtos_achados = ""
+    return _anterior(r)
 
 
 def _largura_tela() -> int:
@@ -1510,6 +1705,8 @@ class Tela:
             achou = ACHOU.get(r.usa_alvo, "")
             onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
             texto = f"  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}"
+        if r._reaproveitado:  # de uma varredura anterior: não foi lido agora
+            texto += f"  [lido em {data_br(r._lido_em)}]"
         self.console.linha(texto)
 
     def contador(self, rotulo: str, i: int, n: int, results: list[Result] | None = None, extra: str = ""):
@@ -1528,8 +1725,11 @@ class Tela:
         self.console.progresso(f"  {rotulo} {i}/{n}  |  " + "  |  ".join(partes), forcar=i >= n)
 
 
-def main(argv=None, ao_salvar=None):
-    """ao_salvar: função chamada a cada salvamento parcial (o assistente usa para atualizar a planilha)."""
+def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
+    """ao_salvar: função chamada a cada salvamento parcial (o assistente usa para atualizar a planilha).
+    anteriores: leituras de varreduras anteriores que entram na lista sem ler o site de novo (ver reaproveitar;
+    o assistente separa elas antes de perguntar quantos sites verificar). Dessas, a saída grava só as que entram
+    na planilha (ver vai_para_a_planilha)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("entradas", nargs="+", help="URLs/domínios ou arquivos .txt com um site por linha")
     ap.add_argument("-o", "--saida", default="resultados/prospeccao", help="prefixo dos arquivos de saída")
@@ -1560,6 +1760,9 @@ def main(argv=None, ao_salvar=None):
                     help="quantos sites o navegador abre ao mesmo tempo, cada um numa aba (padrão 4)")
     ap.add_argument("--navegador-espera", type=int, default=90,
                     help="segundos esperando você clicar numa verificação \"não sou robô\" (0 = não pedir)")
+    ap.add_argument("--reaproveitar", type=int, nargs="?", const=180, default=None, metavar="DIAS",
+                    help="sites já classificados nas varreduras dos últimos DIAS dias (padrão 180, pastas de "
+                         "resultados/) entram na saída sem ler de novo")
     a = ap.parse_args(argv)
     formatos = tuple(x.strip() for x in a.formatos.split(",") if x.strip())
     todos = a.alvo.lower() in TODOS
@@ -1573,17 +1776,47 @@ def main(argv=None, ao_salvar=None):
     tela = Tela(a, nicho, produto)
 
     uniq = read_sites(a.entradas)
+    reuso = list(anteriores or [])
+    if a.reaproveitar:
+        linhas = D.classificados({D.host(s) for s in uniq}, dias=a.reaproveitar)
+        for s in uniq:
+            linha = linhas.get(D.host(s))
+            r = reaproveitar(linha, a.alvo, nicho, produto, quando, a.so_lojas) if linha else None
+            if r is not None:
+                reuso.append(r)
+        del linhas
+    if reuso:
+        ja = {D.host(r.site) for r in reuso}
+        uniq = [s for s in uniq if D.host(s) not in ja]
     extra = (f", nicho: {a.nicho}" if a.nicho else "") + (f", produto: {produto.texto}" if produto else "")
     print(f"Verificando {len(uniq)} sites (gateway: {a.alvo}{extra})…", file=sys.stderr)
     results: list[Result] = []
     pos: dict[str, int] = {}
+    if reuso:
+        print(f"Já classificados em varreduras anteriores (entram na lista sem ler de novo): {len(reuso)}",
+              file=sys.stderr)
+        for r in reuso:
+            pos[r.site] = len(results)
+            results.append(r)
+            tela.conta(r)
+            if a.tela_so_alvo:
+                tela.linha(r)
+        tela.contador("Verificados", 0, len(uniq))
+
+    # Assistente: dos reaproveitados, só os que entram na planilha são gravados de novo; os outros continuam no
+    # arquivo da varredura em que foram lidos (cada varredura de uma lista enorme não copia a lista inteira). Se a
+    # varredura anterior está na mesma pasta (a mesma busca no mesmo dia), o arquivo dela fica guardado ao lado.
+    # Na linha de comando (--reaproveitar) a saída tem todos.
+    gravar = None
+    if anteriores and guarda_anterior(Path(a.saida + ".json")):
+        gravar = lambda r: not r._reaproveitado or vai_para_a_planilha(r, todos)  # noqa: E731
 
     def salva_ja():
         # chamado se você fechar a janela (X) ou apertar Ctrl+C: grava o que já foi lido até este instante.
         # Fora os sites que nem chegaram a ser lidos (os processos da varredura morrem junto com a janela).
         lidos = [r for r in list(results) if not r.status.startswith(ARTEFATOS_DE_PARADA)]
         if lidos:
-            write_outputs(lidos, a.saida, ("json",))
+            write_outputs(lidos, a.saida, ("json",), gravar)
 
     AF.guardar("varredura", salva_ja)
 
@@ -1623,6 +1856,7 @@ def main(argv=None, ao_salvar=None):
     def _varre(ex, sites: list[str], timeout: int, rotulo: str) -> list[Result]:
         novos: list[Result] = []
         lidos = 0
+        salvo_em, pode_salvar = 0, 0.0  # último salvamento parcial (nº do site) e quando pode salvar de novo
         futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando): s
                 for s in sites}
         for i, fut in enumerate(as_completed(futs), 1):
@@ -1641,21 +1875,26 @@ def main(argv=None, ao_salvar=None):
                     lidos += 1
                 substitui([r])
             recebe(r, i, len(sites), rotulo, "" if rotulo == "Verificados" else f"lidos agora: {lidos}")
-            if rotulo == "Verificados" and i % 500 == 0:  # salva parcial em varreduras longas
-                write_outputs(results, a.saida, formatos)
+            # salva parcial em varreduras longas: a cada 500 sites, mas sem gastar mais de ~5% do tempo salvando
+            # (numa lista de centenas de milhares de sites, cada gravação demora)
+            if rotulo == "Verificados" and i - salvo_em >= 500 and time.monotonic() >= pode_salvar:
+                t0 = time.monotonic()
+                write_outputs(results, a.saida, formatos, gravar)
                 if ao_salvar:
                     ao_salvar()
+                salvo_em, pode_salvar = i, time.monotonic() + 19 * (time.monotonic() - t0)
         return novos
 
     varre(uniq, a.workers, a.timeout, "Verificados")
 
     # 2ª tentativa: mais devagar (bloqueio por excesso de velocidade, site lento, limite momentâneo).
     # Com o navegador ligado, quem recusou o robô vai direto para ele: insistir com o robô quase nunca adianta.
-    falhas = [r.site for r in results if vale_repetir(r, a.navegador)]
+    lidos_agora = [r for r in results if not r._reaproveitado]  # as leituras de antes não se repetem
+    falhas = [r.site for r in lidos_agora if vale_repetir(r, a.navegador)]
     if (falhas and not a.sem_repetir) or (a.navegador and any(r.status.startswith(PARA_O_NAVEGADOR)
-                                                                for r in results)):
+                                                                for r in lidos_agora)):
         tela.console.separa()
-        for linha in [""] + resumo_falhas(results):  # o motivo de cada falha, antes de tentar de novo
+        for linha in [""] + resumo_falhas(lidos_agora):  # o motivo de cada falha, antes de tentar de novo
             print(linha, file=sys.stderr)
     if falhas and not a.sem_repetir:
         quem = "que falharam" if a.navegador else "que falharam ou recusaram"
@@ -1663,13 +1902,13 @@ def main(argv=None, ao_salvar=None):
         novos = varre(falhas, max(2, min(12, a.workers // 2)), max(a.timeout, 25), "2ª tentativa")
         tela.console.separa()
         print(f"\n  2ª tentativa: {sum(r.status == 'ok' for r in novos)} de {len(falhas)} lidos.", file=sys.stderr)
-        write_outputs(results, a.saida, formatos)
+        write_outputs(results, a.saida, formatos, gravar)
         if ao_salvar:
             ao_salvar()
 
     # Navegador: os que continuam recusando abrem no Edge/Chrome (você clica se o site pedir)
     ordem = {normalize(s): i for i, s in enumerate(uniq)}  # os mais acessados primeiro, como na lista
-    bloqueados = sorted((r.site for r in results if r.status.startswith(PARA_O_NAVEGADOR)),
+    bloqueados = sorted((r.site for r in results if r.status.startswith(PARA_O_NAVEGADOR) and not r._reaproveitado),
                         key=lambda s: ordem.get(s, len(ordem)))
     if a.navegador and bloqueados:
         from . import navegador as NV
@@ -1706,12 +1945,12 @@ def main(argv=None, ao_salvar=None):
                 print("\n  Navegador interrompido; salvando o que já foi lido.", file=sys.stderr)
 
     tela.console.fim()
-    falhas_txt = resumo_falhas(results)
+    falhas_txt = resumo_falhas([r for r in results if not r._reaproveitado])
     if a.so_alvo and not todos:
         results = [r for r in results if r.usa_alvo != "nao" or r.status.startswith(REPETIR)]
     if a.so_nicho:
         results = [r for r in results if r.nicho]
-    write_outputs(results, a.saida, formatos)
+    write_outputs(results, a.saida, formatos, gravar)
     AF.soltar("varredura")  # gravado de vez
     n = sum(r.usa_alvo == "sim" for r in results)
     n_inst = sum(r.usa_alvo == "instalado" for r in results)
@@ -1727,6 +1966,8 @@ def main(argv=None, ao_salvar=None):
               + (f", {so_selo} só com selo" if so_selo else ""))
     if produto is not None:
         resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.nome}"
+    if reuso:
+        resumo += f"; reaproveitados de varreduras anteriores, sem ler de novo: {len(reuso)}"
     if a.tela_so_alvo:
         print(f"\n\nConcluído: {resumo}.", file=sys.stderr)
     else:

@@ -159,6 +159,46 @@ def _lidos_no_fim(listas: list[list[str]], lidos: set[str]) -> list[list[str]]:
     return out + [fim]
 
 
+def _separar(sites: list[str], anteriores: dict, alvo: str, nicho: str | None, produto: Produto | None,
+             primeiro: set[str] = frozenset()) -> tuple[list, list[str], list[str], list[str]]:
+    """Divide a lista em:
+    - já classificados nas varreduras anteriores (resultados prontos: entram na planilha sem ler de novo);
+    - os que vão primeiro: lojas que já usam o gateway, mas precisam de nova leitura (para conferir o produto, o
+      nicho ou a evidência deste gateway), e as lojas conhecidas de planilhas antigas (`primeiro`);
+    - os nunca lidos;
+    - os lidos antes que precisam de nova leitura, sem sinal do gateway (deram erro, ou foram lidos só em parte):
+      vão para o fim da fila."""
+    todos = alvo == "todos"
+    matcher = NichoMatcher.from_arg(nicho) if nicho else None
+    quando = "todos" if todos else "alvo"
+    usa = discover._usa(None if todos else alvo)
+    reuso, antes, novos, fim = [], [], [], []
+    for s in sites:
+        linha = anteriores.get(discover.host(s))
+        if linha is None:
+            (antes if s in primeiro else novos).append(s)
+            continue
+        r = scraper.reaproveitar(linha, alvo, matcher, produto, quando, so_lojas=True)
+        if r is not None:
+            reuso.append(r)
+        elif s in primeiro or (linha.get("status") == "ok" and usa(linha)):
+            antes.append(s)
+        else:
+            fim.append(s)
+    return reuso, antes, novos, fim
+
+
+def _o_que_tem(reuso: list, alvo: str, produto: Produto | None) -> str:
+    """Ex.: ' (84 com Cielo)' — quantos dos já classificados interessam."""
+    if alvo == "todos":
+        partes = [f"{sum(scraper.tem_gateway(r) for r in reuso)} com gateway identificado"]
+    else:
+        partes = [f"{sum(r.usa_alvo != 'nao' for r in reuso)} com {alvo}"]
+    if produto is not None:
+        partes.append(f"{sum(r.vende_produto in ('sim', 'provavel') for r in reuso)} vendem {produto.nome}")
+    return f" ({', '.join(partes)})"
+
+
 def reabrir_bloqueados():
     """Abre no navegador os sites que bloquearam o robô numa varredura anterior e refaz a planilha."""
     from prospector import navegador as NV
@@ -359,6 +399,12 @@ def main():
             print(f"Arquivo não encontrado: {caminho}")
             return
         sites = [l.strip() for l in Path(caminho).read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+        print("\nProcurando os sites que as varreduras dos últimos 6 meses já classificaram…")
+        reuso = _separar(sites, discover.classificados({discover.host(s) for s in sites}), alvo, nicho, produto)[0]
+        if reuso:  # os outros seguem na ordem da sua lista
+            ja = {discover.host(r.site) for r in reuso}
+            sites = [s for s in sites if discover.host(s) not in ja]
+            print(f"  {len(reuso):>7} já classificados: entram na planilha sem ler de novo{_o_que_tem(reuso, alvo, produto)}")
         sugestao = len(sites)
     else:
         amplo = fonte == fontes[1]
@@ -369,13 +415,19 @@ def main():
         if produto and produto.nomes_site:  # o produto no nome ("filamento") antes das outras palavras ("3d")
             c0.sort(key=lambda d: not produto.match_domain(d, so_produto=True))
         conhecidas, c0, c1, c2 = _sem_repetidos([conhecidas, c0, c1, c2])
-        # já lidos (últimos 6 meses) sem o gateway escolhido, ou que não são loja: ficam para o fim da fila
-        c0, c1, c2, fim = _lidos_no_fim([c0, c1, c2], discover.ja_lidos(None if todos else alvo))
-        sites = conhecidas + c0 + c1 + c2 + fim
+        candidatos = conhecidas + c0 + c1 + c2
+        # já classificados nos últimos 6 meses: entram na planilha sem ler de novo; o tempo vai para os outros
+        print("Procurando os sites que as varreduras dos últimos 6 meses já classificaram…")
+        reuso, antes, novos, fim = _separar(candidatos, discover.classificados({discover.host(s) for s in candidatos}),
+                                            alvo, nicho, produto, set(conhecidas))
+        # lidos em planilhas antigas (sem o .json) sem o gateway escolhido, ou que não são loja: fim da fila
+        novos, fim_planilhas = _lidos_no_fim([novos], discover.ja_lidos(None if todos else alvo, jsons=False))
+        fim += fim_planilhas
+        sites = antes + novos + fim
+        quem = f"usam {alvo}" if not todos else "têm gateway identificado"
         print()
         if conhecidas:
-            quem = f"usam {alvo}" if not todos else "têm gateway identificado"
-            print(f"  {len(conhecidas):>7} lojas que já {quem} (de varreduras anteriores): vêm primeiro")
+            print(f"  {len(conhecidas):>7} lojas que já {quem} (de varreduras anteriores)")
         if produto:
             nomes = [f'"{w}"' for w in produto.no_dominio + produto.nomes_site] or [f'"{produto.nome}"']
             quais = ", ".join(nomes[:-1]) + f" ou {nomes[-1]}" if len(nomes) > 1 else nomes[0]
@@ -388,22 +440,33 @@ def main():
             print(f"  {len(c1):>7} lojas e distribuidoras")
         if amplo:
             print(f"  {len(c2):>7} outros sites (a maioria não é loja e é descartada rápido)")
+        print("  Desses:")
+        if reuso:
+            print(f"  {len(reuso):>7} já classificados nas varreduras dos últimos 6 meses: entram na planilha sem ler "
+                  f"de novo{_o_que_tem(reuso, alvo, produto)}")
+        if antes:
+            print(f"  {len(antes):>7} lojas que já {quem}, para ler de novo: vêm primeiro")
+        print(f"  {len(novos):>7} nunca lidos")
         if fim:
-            motivo = "não são loja" if todos else f"não usam {alvo}"
-            print(f"  {len(fim):>7} sites que varreduras dos últimos 6 meses viram que {motivo}, estão fora do ar "
-                  "ou não permitem robôs: ficam para o fim")
-        novos = len(sites) - len(fim) or len(sites)
-        sugestao = min(novos, 20000) if amplo else novos
-        if not sites:
-            print("Nenhum site encontrado. Tente outras palavras-chave.")
-            return
-    print(f"\n{len(sites)} sites no total. Os mais promissores e mais acessados são verificados primeiro.")
-    print(f"Tempo estimado para {sugestao}: ~{_tempo(sugestao, ritmo)} (referência: 1000 sites ≈ "
-          f"{_tempo(1000, ritmo)}, 5000 ≈ {_tempo(5000, ritmo)}).")
-    print("A planilha vai sendo atualizada durante a varredura: dá para abrir antes de terminar.")
-    limite = perguntar("Quantos sites verificar?", str(sugestao))
-    if limite.isdigit() and int(limite) > 0:
-        sites = sites[: int(limite)]
+            print(f"  {len(fim):>7} lidos antes, mas sem leitura completa para aproveitar (deram erro ou foram lidos "
+                  "só em parte): ficam para o fim")
+        sugestao = len(antes) + len(novos)
+        sugestao = (min(sugestao, 20000) if amplo else sugestao) or len(sites)
+    if not sites and not reuso:
+        print("Nenhum site encontrado." + ("" if fonte == fontes[2] else " Tente outras palavras-chave."))
+        return
+    if sites:
+        fora = f" (fora os {len(reuso)} já classificados, que entram direto)" if reuso else ""
+        print(f"\n{len(sites)} sites para ler{fora}. Os mais promissores e mais acessados são verificados primeiro.")
+        print(f"Tempo estimado para {sugestao}: ~{_tempo(sugestao, ritmo)} (referência: 1000 sites ≈ "
+              f"{_tempo(1000, ritmo)}, 5000 ≈ {_tempo(5000, ritmo)}).")
+        print("A planilha vai sendo atualizada durante a varredura: dá para abrir antes de terminar.")
+        limite = perguntar("Quantos sites verificar?" + (" (sem contar os já classificados)" if reuso else ""),
+                           str(sugestao))
+        if limite.isdigit() and int(limite) > 0:
+            sites = sites[: int(limite)]
+    else:
+        print(f"\nTodos os {len(reuso)} sites já foram classificados: a planilha sai com eles, sem ler nada de novo.")
     lista.write_text("\n".join(sites) + "\n", encoding="utf-8")
 
     # 4) Sites que bloqueiam o robô
@@ -429,7 +492,9 @@ def main():
         except Exception:  # nunca interrompe a varredura por causa da planilha
             pass
 
-    print(f"\nVerificando {len(sites)} sites (~{_tempo(len(sites), ritmo)}). Pode deixar a janela aberta.")
+    mais = f" + {len(reuso)} já classificados" if reuso else ""
+    tempo = f" (~{_tempo(len(sites), ritmo)})" if sites else ""
+    print(f"\nVerificando {len(sites)} sites{mais}{tempo}. Pode deixar a janela aberta.")
     print(f"Planilha (atualizada a cada 500 sites): {planilha}")
     print("Se quiser parar antes: feche esta janela (X) ou aperte Ctrl+C. Salvo o que já foi lido e abro a planilha.\n")
     AF.planilha(args_planilha)  # fechar a janela daqui em diante: salva e abre a planilha com o que já foi lido
@@ -441,7 +506,7 @@ def main():
         args += ["--produto", produto.texto]
     if usar_navegador:
         args += ["--navegador"]
-    scraper.main(args, ao_salvar=atualizar_planilha)
+    scraper.main(args, ao_salvar=atualizar_planilha, anteriores=reuso)
 
     # 6) Planilha final
     print()
