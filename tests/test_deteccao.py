@@ -1163,8 +1163,9 @@ def test_contador_nunca_passa_da_janela(monkeypatch):
     # janela bem estreita + nome de produto comprido (o pior caso da regressão):
     # a linha de progresso NÃO pode passar da largura, senão quebra e esconde os sites
     tela = _monta_tela(monkeypatch, 50)
-    res = [_res("sim", "sim")] * 40 + [_res("selo", "provavel")] * 20
-    out = _captura(tela.contador, "Verificados", 1234, 10000, res)
+    for r in [_res("sim", "sim")] * 40 + [_res("selo", "provavel")] * 20:
+        tela.conta(r)
+    out = _captura(tela.contador, "Verificados", 1234, 10000)
     for trecho in _linhas_do_console(out):
         assert len(trecho) < 50, f"progresso passou da janela: {len(trecho)} cols -> {trecho!r}"
     # os sites (linha com \n) continuam aparecendo, mesmo compridos
@@ -1174,11 +1175,92 @@ def test_contador_nunca_passa_da_janela(monkeypatch):
 
 def test_contador_mostra_os_totais_em_janela_normal(monkeypatch):
     tela = _monta_tela(monkeypatch, 120)
-    res = [_res("sim", "sim")] * 40 + [_res("selo", "sim")] * 20 + [_res("provavel", "sim")] * 10
-    out = _captura(tela.contador, "Verificados", 1234, 10000, res)
+    for r in [_res("sim", "sim")] * 40 + [_res("selo", "sim")] * 20 + [_res("provavel", "sim")] * 10:
+        tela.conta(r)
+    out = _captura(tela.contador, "Verificados", 1234, 10000)
     assert "conf.: 40" in out and "selo: 20" in out and "prov.: 10" in out
     for trecho in _linhas_do_console(out):
         assert len(trecho) < 120
+
+
+def _console_de_teste():
+    import io
+    from prospector.scraper import _Console
+    estado = {"rolada": False, "titulos": []}
+
+    def titulo(texto=None):
+        if texto is None:
+            return "Prospeccao de lojas"
+        estado["titulos"].append(texto)
+        return texto
+
+    saida = io.StringIO()
+    return _Console(rolada=lambda: estado["rolada"], titulo=titulo, saida=saida), estado, saida
+
+
+def test_rolar_para_cima_nao_puxa_a_janela_e_a_varredura_continua():
+    # no console do Windows, cada escrita leva a janela de volta ao fim: enquanto você olha lá em cima, as
+    # linhas esperam e a contagem vai para a barra de título; ao voltar ao fim, elas aparecem na ordem
+    con, estado, saida = _console_de_teste()
+    con.linha("  >> CIELO CONFIRMADA: https://a.com.br/")
+    estado["rolada"] = True
+    con.linha("  >> CIELO só selo: https://b.com.br/")
+    con.progresso("  Verificados 10/100  |  Cielo conf.: 1", forcar=True)
+    con.linha("  >> CIELO CONFIRMADA: https://c.com.br/")
+    escrito = saida.getvalue()
+    assert "a.com.br" in escrito and "b.com.br" not in escrito and "Verificados" not in escrito
+    assert estado["titulos"][-1] == "Verificados 10/100 | Cielo conf.: 1  —  Prospeccao de lojas"
+    estado["rolada"] = False  # voltou ao fim da janela
+    con.progresso("  Verificados 11/100  |  Cielo conf.: 2", forcar=True)
+    escrito = saida.getvalue()
+    assert escrito.index("b.com.br") < escrito.index("c.com.br") < escrito.index("Verificados 11/100")
+    con.fim()
+    assert estado["titulos"][-1] == "Prospeccao de lojas"
+    assert saida.getvalue().endswith("\n")  # a última contagem fica fixa na tela
+
+
+def test_titulo_de_uma_varredura_interrompida_nao_se_acumula():
+    import io
+    from prospector.scraper import _Console
+    titulos = []
+    con = _Console(rolada=lambda: False, saida=io.StringIO(),
+                   titulo=lambda t=None: "Verificados 5/9 | x  —  Prospeccao de lojas" if t is None else titulos.append(t))
+    con.progresso("  Verificados 1/2", forcar=True)
+    assert titulos == ["Verificados 1/2  —  Prospeccao de lojas"]
+
+
+def test_linha_de_progresso_no_maximo_4_vezes_por_segundo():
+    con, _, saida = _console_de_teste()
+    for i in range(1, 1001):
+        con.progresso(f"  Verificados {i}/1000", forcar=i == 1000)
+    escrito = saida.getvalue()
+    assert escrito.count("Verificados") <= 3 and "Verificados 1000/1000" in escrito
+
+
+def test_linhas_guardadas_tem_limite(monkeypatch):
+    from prospector.scraper import _Console
+    monkeypatch.setattr(_Console, "MAX_PENDENTES", 3)
+    con, estado, saida = _console_de_teste()
+    estado["rolada"] = True
+    for i in range(5):
+        con.linha(f"site{i}")
+    estado["rolada"] = False
+    con.despejar()
+    escrito = saida.getvalue()
+    assert "e mais 2 linhas" in escrito and "site0" not in escrito and escrito.index("site2") < escrito.index("site4")
+
+
+def test_contagem_da_tela_troca_o_resultado_da_2a_tentativa():
+    from types import SimpleNamespace
+    con, _, saida = _console_de_teste()
+    tela = Tela(SimpleNamespace(alvo="Cielo"), None, None, console=con)
+    falhou, achou = Result(site="https://x.com.br/"), Result(site="https://x.com.br/")
+    achou.usa_alvo, achou.gateways = "sim", "Cielo (confirmado)"
+    tela.conta(falhou)
+    tela.conta(falhou, -1)  # a 2ª tentativa troca o resultado de antes
+    tela.conta(achou)
+    tela.contador("2ª tentativa", 1, 1)
+    assert "Cielo conf.: 1  inst.: 0  selo: 0  prov.: 0" in saida.getvalue()
 
 
 # ---------- fechar a janela (X) / Ctrl+C: salva tudo e abre a planilha final ----------

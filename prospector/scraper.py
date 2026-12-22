@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import json
 import os
 import re
@@ -29,6 +30,7 @@ import sys
 import threading
 import time
 import urllib.robotparser
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1334,12 +1336,159 @@ def _largura_tela() -> int:
     return c if c and c >= 40 else 100
 
 
+class _CoordConsole(ctypes.Structure):
+    _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+
+class _RetanguloConsole(ctypes.Structure):
+    _fields_ = [("Left", ctypes.c_short), ("Top", ctypes.c_short), ("Right", ctypes.c_short),
+                ("Bottom", ctypes.c_short)]
+
+
+class _InfoConsole(ctypes.Structure):  # CONSOLE_SCREEN_BUFFER_INFO do Windows
+    _fields_ = [("dwSize", _CoordConsole), ("dwCursorPosition", _CoordConsole), ("wAttributes", ctypes.c_ushort),
+                ("srWindow", _RetanguloConsole), ("dwMaximumWindowSize", _CoordConsole)]
+
+
+def _kernel32():
+    """kernel32 do Windows (None fora dele)."""
+    if os.name != "nt":
+        return None
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetStdHandle.restype = ctypes.c_void_p
+        return k32
+    except Exception:
+        return None
+
+
+def _console_rolado_para_cima() -> bool:
+    """Windows: True quando a última linha da janela está fora de vista (você rolou para cima).
+    No Windows Terminal dá sempre False: lá a janela já não pula sozinha."""
+    k32 = _kernel32()
+    if k32 is None:
+        return False
+    try:
+        info = _InfoConsole()
+        h = k32.GetStdHandle(-12)  # STD_ERROR_HANDLE: a tela da varredura sai pelo stderr
+        if not h or not k32.GetConsoleScreenBufferInfo(ctypes.c_void_p(h), ctypes.byref(info)):
+            return False
+        return info.dwCursorPosition.Y > info.srWindow.Bottom
+    except Exception:
+        return False
+
+
+def _titulo_da_janela(texto: str | None = None) -> str:
+    """Windows: troca o título da janela (com texto) ou devolve o atual (sem texto)."""
+    k32 = _kernel32()
+    if k32 is None:
+        return ""
+    try:
+        if texto is not None:
+            k32.SetConsoleTitleW(ctypes.c_wchar_p(texto))
+            return texto
+        buf = ctypes.create_unicode_buffer(512)
+        k32.GetConsoleTitleW(buf, 512)
+        return buf.value
+    except Exception:
+        return ""
+
+
+class _Console:
+    """Escreve a tela da varredura sem roubar a barra de rolagem.
+
+    No console do Windows, cada escrita puxa a janela de volta para a última linha. Então, enquanto a última
+    linha estiver fora de vista (você rolou para cima para ver os sites já achados), as linhas novas esperam
+    e entram assim que você volta ao fim; a contagem continua na barra de título, que não mexe na rolagem.
+    A varredura não para. No Windows Terminal e fora do Windows a janela não pula: sai tudo na hora."""
+
+    SEP = "  —  "
+    MAX_PENDENTES = 5000
+
+    def __init__(self, rolada=None, titulo=None, saida=None):
+        self._rolada = rolada or _console_rolado_para_cima
+        self._titulo = titulo or _titulo_da_janela
+        self._saida = saida  # None = o stderr da hora
+        self.pendentes: deque[str] = deque(maxlen=self.MAX_PENDENTES)
+        self.descartadas = 0
+        self._ultimo = 0.0          # quando a linha de progresso foi escrita
+        self._progresso = ""        # o progresso mais novo (escrito ou não)
+        # o título de antes (sem um progresso que tenha ficado de uma varredura interrompida)
+        self._titulo_original = (self._titulo(None) or "").rsplit(self.SEP, 1)[-1]
+
+    def _out(self):
+        return self._saida or sys.stderr
+
+    def _escreve(self, texto: str):
+        # a linha fica fixa (com \n); completo com espaços até a largura da janela para apagar o que a
+        # linha de progresso tinha deixado ali
+        print("\r" + texto.ljust(_largura_tela() - 1), file=self._out(), flush=True)
+
+    def despejar(self):
+        """Mostra as linhas que esperavam."""
+        if self.descartadas:
+            self._escreve(f"  (… e mais {self.descartadas} linhas de antes, que não couberam aqui: estão no arquivo)")
+            self.descartadas = 0
+        while self.pendentes:
+            self._escreve(self.pendentes.popleft())
+
+    def linha(self, texto: str):
+        """Linha fixa: um site achado, um aviso."""
+        if self._rolada():
+            if len(self.pendentes) == self.pendentes.maxlen:
+                self.descartadas += 1
+            self.pendentes.append(texto)
+            return
+        self.despejar()
+        self._escreve(texto)
+        self._ultimo = 0.0  # a linha de progresso volta logo embaixo
+
+    def progresso(self, texto: str, forcar: bool = False):
+        """Linha de progresso: reescrita no mesmo lugar (até 4 vezes por segundo) e na barra de título."""
+        self._progresso = texto
+        agora = time.monotonic()
+        if not forcar and agora - self._ultimo < 0.25:
+            return
+        self._ultimo = agora
+        resumo = " ".join(texto.split())
+        self._titulo(resumo + self.SEP + self._titulo_original if self._titulo_original else resumo)
+        if self._rolada():
+            return
+        self.despejar()
+        # se passar da largura da janela ela quebra em duas e começa a rolar, escondendo os sites:
+        # corto no tamanho da janela para caber sempre em 1 linha
+        larg = _largura_tela() - 1
+        print("\r" + texto[:larg].ljust(larg), end="", file=self._out(), flush=True)
+
+    def separa(self):
+        """Fim de uma etapa: mostra o que esperava e deixa a última linha de progresso fixa na tela."""
+        self.despejar()
+        if self._progresso:
+            self._escreve(self._progresso[:_largura_tela() - 1])
+            self._progresso = ""
+
+    def fim(self):
+        self.separa()
+        if self._titulo_original:
+            self._titulo(self._titulo_original)
+
+
 class Tela:
     """Progresso na tela no modo --tela-so-alvo (só as lojas que interessam)."""
 
-    def __init__(self, a, nicho, produto):
+    def __init__(self, a, nicho, produto, console: _Console | None = None):
         self.a, self.nicho, self.produto = a, nicho, produto
         self.todos = a.alvo.lower() in TODOS
+        self.console = console or _Console()
+        # contagem feita na chegada de cada loja (somar a lista inteira a cada site ficava lento nas
+        # varreduras de centenas de milhares de sites)
+        self._n: Counter[str] = Counter()
+        self._n_interessa = 0
+
+    def conta(self, r: Result, sinal: int = 1):
+        """Soma a loja na contagem (sinal=-1 tira: a 2ª tentativa troca o resultado de antes)."""
+        self._n[r.usa_alvo] += sinal
+        self._n_interessa += sinal * self.interessa(r)
 
     def interessa(self, r: Result) -> bool:
         if self.produto is not None:
@@ -1361,31 +1510,22 @@ class Tela:
             achou = ACHOU.get(r.usa_alvo, "")
             onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
             texto = f"  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}"
-        # a linha do site fica fixa (com \n); completo com espaços até a largura
-        # da janela para apagar o que a linha de progresso tinha deixado ali.
-        print("\r" + texto.ljust(_largura_tela() - 1), file=sys.stderr, flush=True)
+        self.console.linha(texto)
 
-    def contador(self, rotulo: str, i: int, n: int, results: list[Result], extra: str = ""):
+    def contador(self, rotulo: str, i: int, n: int, results: list[Result] | None = None, extra: str = ""):
         a = self.a
         partes = [extra] if extra else []
         if not self.todos:
-            partes.append(f"{a.alvo} conf.: {sum(x.usa_alvo == 'sim' for x in results)}  "
-                          f"inst.: {sum(x.usa_alvo == 'instalado' for x in results)}  "
-                          f"selo: {sum(x.usa_alvo == 'selo' for x in results)}  "
-                          f"prov.: {sum(x.usa_alvo == 'provavel' for x in results)}")
+            partes.append(f"{a.alvo} conf.: {self._n['sim']}  inst.: {self._n['instalado']}  "
+                          f"selo: {self._n['selo']}  prov.: {self._n['provavel']}")
         elif self.produto is None:
             partes.append("lojas com gateway identificado" + (" no nicho" if self.nicho is not None else "")
-                          + f": {sum(self.interessa(x) for x in results)}")
+                          + f": {self._n_interessa}")
         if self.produto is not None:
             partes.append(f"com {self.produto.nome}"
                           + ("" if self.todos else f" e {a.alvo}")
-                          + f": {sum(self.interessa(x) for x in results)}")
-        linha = f"  {rotulo} {i}/{n}  |  " + "  |  ".join(partes)
-        # a linha de progresso se reescreve no mesmo lugar (\r, sem \n): se passar
-        # da largura da janela ela quebra em duas e começa a rolar, escondendo os
-        # sites. Então corto no tamanho da janela para ela caber sempre em 1 linha.
-        larg = _largura_tela() - 1
-        print("\r" + linha[:larg].ljust(larg), end="", file=sys.stderr, flush=True)
+                          + f": {self._n_interessa}")
+        self.console.progresso(f"  {rotulo} {i}/{n}  |  " + "  |  ".join(partes), forcar=i >= n)
 
 
 def main(argv=None, ao_salvar=None):
@@ -1451,7 +1591,9 @@ def main(argv=None, ao_salvar=None):
         for r in novos:
             k = pos.get(r.site)
             if k is not None:
+                tela.conta(results[k], -1)
                 results[k] = _melhor(r, results[k])
+                tela.conta(results[k])
 
     def recebe(r: Result, i: int, n: int, rotulo: str = "Verificados", extra: str = ""):
         if a.tela_so_alvo:
@@ -1461,7 +1603,7 @@ def main(argv=None, ao_salvar=None):
             flag = {"sim": f"{a.alvo} ✔", "instalado": f"{a.alvo} inst.", "selo": f"{a.alvo} selo",
                     "provavel": f"{a.alvo} ?"}.get(r.usa_alvo, "")
             nflag = "[nicho]" if r.nicho else ("[produto]" if r.vende_produto in ("sim", "provavel") else "")
-            print(f"[{i}/{n}] {r.status:<18} {flag:<10} {nflag:<9} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
+            tela.console.linha(f"[{i}/{n}] {r.status:<18} {flag:<10} {nflag:<9} {r.site}  {r.gateways}")
 
     def varre(sites: list[str], workers: int, timeout: int, rotulo: str) -> list[Result]:
         ex = ProcessPoolExecutor(max_workers=workers, initializer=_ignora_ctrl_c)
@@ -1492,6 +1634,7 @@ def main(argv=None, ao_salvar=None):
             if rotulo == "Verificados":
                 pos[r.site] = len(results)
                 results.append(r)
+                tela.conta(r)
             else:
                 if r.status == "ok":
                     r.observacao = r.observacao or "lido na 2ª tentativa"
@@ -1511,12 +1654,14 @@ def main(argv=None, ao_salvar=None):
     falhas = [r.site for r in results if vale_repetir(r, a.navegador)]
     if (falhas and not a.sem_repetir) or (a.navegador and any(r.status.startswith(PARA_O_NAVEGADOR)
                                                                 for r in results)):
+        tela.console.separa()
         for linha in [""] + resumo_falhas(results):  # o motivo de cada falha, antes de tentar de novo
             print(linha, file=sys.stderr)
     if falhas and not a.sem_repetir:
         quem = "que falharam" if a.navegador else "que falharam ou recusaram"
         print(f"\n2ª tentativa, mais devagar, para {len(falhas)} sites {quem}…", file=sys.stderr, flush=True)
         novos = varre(falhas, max(2, min(12, a.workers // 2)), max(a.timeout, 25), "2ª tentativa")
+        tela.console.separa()
         print(f"\n  2ª tentativa: {sum(r.status == 'ok' for r in novos)} de {len(falhas)} lidos.", file=sys.stderr)
         write_outputs(results, a.saida, formatos)
         if ao_salvar:
@@ -1529,6 +1674,7 @@ def main(argv=None, ao_salvar=None):
     if a.navegador and bloqueados:
         from . import navegador as NV
 
+        tela.console.separa()
         minutos = max(1, round(len(bloqueados) / (3.5 * max(1, a.navegador_abas))))  # ~3,5 sites/min por aba
         tempo = f"{minutos} min" if minutos < 60 else f"{minutos // 60} h {minutos % 60:02d} min"
         print(f"\n\nAbrindo no navegador {len(bloqueados)} sites que recusaram o robô ou demoraram demais "
@@ -1549,14 +1695,17 @@ def main(argv=None, ao_salvar=None):
                 novos = NV.reler(bloqueados, a.alvo, nicho, produto, quando, visivel=not a.navegador_oculto,
                                  espera_humano=a.navegador_espera, so_lojas=a.so_lojas, ao_resultado=pelo_navegador,
                                  abas=a.navegador_abas)
+                tela.console.separa()
                 print(f"\n  Navegador: {sum(r.status == 'ok' for r in novos)} de {len(bloqueados)} lidos.",
                       file=sys.stderr)
             except NV.SemNavegador as e:
                 print(f"  Navegador indisponível: {e}. Esses sites ficam em \"Verificar manualmente\".",
                       file=sys.stderr)
             except KeyboardInterrupt:
+                tela.console.separa()
                 print("\n  Navegador interrompido; salvando o que já foi lido.", file=sys.stderr)
 
+    tela.console.fim()
     falhas_txt = resumo_falhas(results)
     if a.so_alvo and not todos:
         results = [r for r in results if r.usa_alvo != "nao" or r.status.startswith(REPETIR)]

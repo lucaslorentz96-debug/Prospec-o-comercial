@@ -40,7 +40,10 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
      outros. Assim o tempo vai para sites ainda não lidos. As varreduras anteriores são as da pasta `resultados`;
    - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
-   Ela fica em `resultados\<nicho>_<gateway>_<data>\`.
+   Ela fica em `resultados\<nicho>_<gateway>_<data>\`. Pode **rolar a janela para cima** para ver as lojas já
+   achadas: enquanto você olha lá em cima, a janela não pula para baixo, as lojas novas esperam e a contagem
+   aparece na barra de título; ao voltar para o fim, elas aparecem. A varredura não para. (Se você selecionar
+   texto com o mouse, o Windows congela a janela até você apertar Esc ou Enter.)
 5. **Pode parar quando quiser, sem perder nada.** Feche a janela do programa (**X**) ou aperte **Ctrl+C**: o que já
    foi verificado é salvo na hora, e a planilha com tudo até aquele momento (inclusive as lojas confirmadas no
    login) é montada e **abre sozinha** em alguns segundos. Fechar a janela do **navegador** também salva e segue
