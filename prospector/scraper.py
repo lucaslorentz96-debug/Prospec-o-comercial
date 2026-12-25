@@ -127,8 +127,11 @@ class Result:
     _nichos: dict = field(default_factory=dict, repr=False)  # nichos pré-definidos em que a loja entra → termos
     _nichos_v: str = ""  # versão da lista de nichos usada em _nichos
     _evidencias: dict = field(default_factory=dict, repr=False)  # gateway → evidência (como em evidencia_alvo)
-    _produto_busca: str = ""  # a busca por produto a que vende_produto responde
+    # produtos conferidos nesta loja (nesta leitura e nas anteriores): busca → [vende_produto, achados, data]
+    _produtos: dict = field(default_factory=dict, repr=False)
     _reaproveitado: bool = False  # veio de uma varredura anterior: não foi lido agora
+    _conferir: tuple = ()  # o que falta conferir na página inicial ("nicho", "produto"); o resto vale como está
+    _conferido: bool = False  # a página inicial foi lida agora para conferir o que faltava
 
 
 def normalize(site: str) -> str:
@@ -1040,12 +1043,13 @@ def _confere_produto(f, res: Result, produto: Produto | None, quando: str):
     """Busca por produto: só nas lojas que usam o gateway-alvo (quando="alvo") ou em todas (quando="todos")."""
     if produto is None or (quando == "alvo" and res.usa_alvo == "nao"):
         return
-    res._produto_busca = produto.texto
     try:
         P.verificar(f, res, produto, profundo=quando == "alvo")
     except Exception as e:  # nunca perde a loja por causa da busca do produto
         res.vende_produto = "nao_verificado"
         res.produtos_achados = f"erro ao conferir: {type(e).__name__}"
+    if res.vende_produto in ("sim", "provavel", "nao"):  # uma busca futura do mesmo produto usa esta resposta
+        res._produtos[produto.texto] = [res.vende_produto, res.produtos_achados, time.strftime("%Y-%m-%d")]
 
 
 def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMatcher | None,
@@ -1217,7 +1221,7 @@ def linha_json(r: Result) -> dict:
     leitura (data, se leu o site inteiro, nichos, a evidência de cada gateway, a busca por produto)."""
     row = {k: getattr(r, k) for k in FIELDS}
     extras = (("lido_em", r._lido_em), ("leitura", r._leitura), ("nichos", r._nichos), ("nichos_v", r._nichos_v),
-              ("evidencias", r._evidencias), ("produto_busca", r._produto_busca))
+              ("evidencias", r._evidencias), ("produtos_conferidos", r._produtos))
     row.update((k, v) for k, v in extras if v)
     return row
 
@@ -1366,7 +1370,9 @@ _NIVEL_DA_LINHA = re.compile(r"^(.+?) \((confirmado|instalado|selo|provável|for
 _USO_DO_ROTULO = {"confirmado": "sim", "instalado": "instalado", "selo": "selo", "provável": "provavel",
                   "forte": "sim", "media": "selo", "fraca": "provavel"}
 _ROTULO_DO_USO = {"sim": "confirmado", "instalado": "instalado", "selo": "selo", "provavel": "provável"}
-_NOTA_ANTERIOR = re.compile(r"(?:^|; )lido em \d{2}/\d{2}/\d{4} \(varredura anterior\)")
+# notas que o reaproveitamento põe na observação (uma varredura seguinte troca pelas dela)
+_NOTA_ANTERIOR = re.compile(r"(?:^|; )(?:lido em \d{2}/\d{2}/\d{4} \(varredura anterior\)|"
+                            r"(?:produto|nicho) conferido em \d{2}/\d{2}/\d{4}|não deu para conferir agora: [^;]*)")
 
 
 def data_br(iso: str) -> str:
@@ -1393,7 +1399,7 @@ def _da_linha(linha: dict) -> Result:
     r._nichos = dict(linha.get("nichos") or {})
     r._nichos_v = str(linha.get("nichos_v") or "")
     r._evidencias = dict(linha.get("evidencias") or {})
-    r._produto_busca = str(linha.get("produto_busca") or "")
+    r._produtos = D.produtos_conferidos(linha)
     return r
 
 
@@ -1435,10 +1441,14 @@ def guarda_anterior(json_saida: Path) -> bool:
             return False
 
 
+def _nota(r: Result, texto: str):
+    r.observacao = "; ".join(x for x in (r.observacao, texto) if x)
+
+
 def _anterior(r: Result) -> Result:
     r._reaproveitado = True
-    obs = _NOTA_ANTERIOR.sub("", r.observacao).strip("; ")
-    r.observacao = "; ".join(x for x in (obs, f"lido em {data_br(r._lido_em)} (varredura anterior)") if x)
+    r.observacao = _NOTA_ANTERIOR.sub("", r.observacao).strip("; ")
+    _nota(r, f"lido em {data_br(r._lido_em)} (varredura anterior)")
     return r
 
 
@@ -1451,12 +1461,13 @@ def reaproveitar(linha: dict, alvo: str, nicho: NichoMatcher | None = None, prod
     None quando a leitura anterior não basta para o que esta varredura procura (aí o site é lido de novo):
     - falhou (lento, recusou o robô, erro): não chegou a classificar o site;
     - leu só a página inicial (a loja estava fora do nicho daquela varredura) e esta leria as páginas extras
-      (sem nicho, ou a loja é do nicho desta);
-    - não dá para saber se a loja é do nicho desta varredura, e isso muda a planilha (a loja tem o gateway) ou
-      a leitura;
-    - esta varredura confere o produto nessa loja e a anterior não conferiu este produto;
+      (sem nicho, ou a loja é do nicho desta), ou não dá para saber se ela é do nicho desta;
     - leitura de uma versão antiga do programa, feita procurando outro gateway, sem a evidência do gateway
-      desta (poucos sites: os que têm esse gateway)."""
+      desta (poucos sites: os que têm esse gateway).
+
+    Quando falta só conferir se a loja vende o produto desta busca, ou se ela é do nicho (nicho com as suas
+    palavras), a leitura volta com _conferir: a varredura lê só a página inicial e a busca da loja para isso
+    (conferir_site), e os gateways ficam como na leitura anterior."""
     status = str(linha.get("status") or "")
     if (status != "ok" and status not in D.SEM_VOLTA) or not linha.get("lido_em"):
         return None
@@ -1495,6 +1506,7 @@ def reaproveitar(linha: dict, alvo: str, nicho: NichoMatcher | None = None, prod
     relevante = bool(niveis) if todos else r.usa_alvo != "nao"  # entra na planilha
     if not loja and not (so_lojas or completa):
         return None  # esta varredura também aprofunda os sites que não parecem loja
+    falta: list[str] = []  # o que conferir na página inicial
     if nicho is None:
         r.nicho = ""
         if loja and not completa:
@@ -1504,21 +1516,93 @@ def reaproveitar(linha: dict, alvo: str, nicho: NichoMatcher | None = None, prod
         if sabe is None:  # pelo endereço, título e descrição (o texto da página não fica guardado)
             sabe = nicho.match(r.site, r.titulo, r.descricao, "") or None
         if sabe is None:
-            if relevante or (loja and not completa):
-                return None  # não dá para saber se é do nicho
+            if loja and not completa:
+                return None  # se for do nicho, esta varredura leria as páginas extras
+            if relevante:  # entra na planilha: a página inicial diz se é do nicho
+                falta.append("nicho")
             sabe = ""
         r.nicho = sabe
         if loja and sabe and not completa:
             return None  # é do nicho: esta varredura leria as páginas extras
-    if produto is None:
-        r.vende_produto = r.produtos_achados = ""
-    elif r._produto_busca == produto.texto and r.vende_produto in ("sim", "provavel", "nao"):
-        pass  # a varredura anterior já conferiu este produto nesta loja
-    elif (loja or not so_lojas) and (quando == "todos" or r.usa_alvo != "nao"):
-        return None  # esta varredura confere o produto nessa loja
+    resposta = r._produtos.get(produto.texto) if produto is not None else None
+    r.vende_produto = r.produtos_achados = ""
+    if resposta:  # uma varredura anterior já conferiu este produto nesta loja
+        r.vende_produto, r.produtos_achados = resposta[0], resposta[1]
+    elif produto is not None and (loja or not so_lojas) and (quando == "todos" or r.usa_alvo != "nao"):
+        falta.append("produto")  # esta varredura confere o produto nessa loja
+    r._conferir = tuple(falta)
+    _anterior(r)
+    if resposta and len(resposta) > 2 and resposta[2] and resposta[2] != r._lido_em:
+        _nota(r, f"produto conferido em {data_br(resposta[2])}")
+    return r
+
+
+def o_que_conferir(lidos, produto: Produto | None) -> str:
+    """Ex.: 'se vendem monitor', 'se são do nicho', 'se vendem monitor ou se são do nicho'."""
+    faltas = {o for r in lidos for o in r._conferir}
+    partes = ([f"se vendem {produto.nome}"] if "produto" in faltas and produto is not None else []) + (
+        ["se são do nicho"] if "nicho" in faltas else [])
+    return " ou ".join(partes) or "a página inicial"
+
+
+def conferir_site(anterior: Result, alvo: str, nicho: NichoMatcher | None = None, timeout: int = TIMEOUT,
+                  proxy: str | None = None, produto: Produto | None = None, produto_quando: str = "alvo") -> Result:
+    """Uma leitura de varredura anterior em que falta só conferir o produto desta busca ou o nicho (ver
+    reaproveitar): lê a página inicial e, para o produto, a busca da loja, sem ler a loja inteira de novo. Os
+    gateways e os meios de pagamento ficam como na leitura anterior."""
+    f = Fetcher(timeout, proxy)
+    try:
+        return _conferir(f, anterior, alvo, nicho, produto, produto_quando)
+    finally:
+        f.close()
+
+
+def _nao_conferiu(res: Result, motivo: str) -> Result:
+    """Não deu para ler a página inicial agora: a leitura anterior continua valendo, sem o que faltava."""
+    if "produto" in res._conferir:
+        res.vende_produto = "nao_verificado"
+        res.produtos_achados = f"não deu para conferir agora: {motivo}"
     else:
-        r.vende_produto = r.produtos_achados = ""
-    return _anterior(r)
+        _nota(res, f"não deu para conferir agora: {motivo}")
+    return res
+
+
+def _conferir(f: Fetcher, res: Result, alvo: str, nicho: NichoMatcher | None, produto: Produto | None,
+              quando: str) -> Result:
+    res._conferido = True
+    hoje = time.strftime("%Y-%m-%d")
+    try:
+        r = f.get_pagina(res.url_final or res.site)
+    except PermissionError:
+        return _nao_conferiu(res, "o robots.txt da loja não deixa mais ler o site")
+    except requests.RequestException as e:
+        st = status_do_erro(e)
+        return _nao_conferiu(res, "a loja está fora do ar" if st == "fora_do_ar" else
+                             "a loja não respondeu a tempo" if "Timeout" in st else f"a loja não respondeu ({st[6:]})")
+    html = _texto(r)
+    if S.tela_de_verificacao(html):
+        return _nao_conferiu(res, "a loja pediu verificação \"não sou robô\"")
+    if r.status_code >= 400:
+        return _nao_conferiu(res, f"a loja respondeu erro {r.status_code}")
+    tmp = Result(site=res.site, alvo=alvo)
+    text, _ = analyze_html(html, r.url, tmp, produto)
+    titulo, descricao = tmp.titulo or res.titulo, tmp.descricao or res.descricao
+    if "nicho" in res._conferir and nicho is not None:
+        res.nicho = nicho.match(res.site, titulo, descricao, text)
+        if res._nichos_v != N.VERSAO:  # já que leu a página: os nichos de hoje, para as próximas varreduras
+            proprios = {k: v for k, v in res._nichos.items() if k not in N.NICHOS}
+            res._nichos, res._nichos_v = {**proprios, **N.da_pagina(res.site, titulo, descricao, text)}, N.VERSAO
+        res._nichos[nicho.chave] = res.nicho
+        _nota(res, f"nicho conferido em {data_br(hoje)}")
+    if "produto" in res._conferir and produto is not None:
+        if "WooCommerce" in res.plataforma or "wp-content" in html:
+            _check_wp_json(f, r.url, tmp)  # a busca da própria loja (API do WooCommerce)
+        res._prod_links, res._prod_txt = tmp._prod_links, tmp._prod_txt
+        res._busca_form, res._wc_store = tmp._busca_form, tmp._wc_store
+        _confere_produto(f, res, produto, quando)
+        if res.vende_produto:
+            _nota(res, f"produto conferido em {data_br(hoje)}")
+    return res
 
 
 def _largura_tela() -> int:
@@ -1705,8 +1789,11 @@ class Tela:
             achou = ACHOU.get(r.usa_alvo, "")
             onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
             texto = f"  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}"
-        if r._reaproveitado:  # de uma varredura anterior: não foi lido agora
-            texto += f"  [lido em {data_br(r._lido_em)}]"
+        if r._reaproveitado:  # de uma varredura anterior: não foi lido agora (ou só a página inicial)
+            agora = ""
+            if r._conferido and r._conferir:
+                agora = f"; {' e '.join(r._conferir)} conferido{'s' if len(r._conferir) > 1 else ''} agora"
+            texto += f"  [lido em {data_br(r._lido_em)}{agora}]"
         self.console.linha(texto)
 
     def contador(self, rotulo: str, i: int, n: int, results: list[Result] | None = None, extra: str = ""):
@@ -1785,11 +1872,19 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
             if r is not None:
                 reuso.append(r)
         del linhas
+    # leituras em que falta só conferir o produto ou o nicho: o site fica na fila, mas a varredura lê só a
+    # página inicial e a busca da loja (conferir_site)
+    conferir = {D.host(r.site): r for r in reuso if r._conferir}
+    reuso = [r for r in reuso if not r._conferir]
     if reuso:
         ja = {D.host(r.site) for r in reuso}
         uniq = [s for s in uniq if D.host(s) not in ja]
     extra = (f", nicho: {a.nicho}" if a.nicho else "") + (f", produto: {produto.texto}" if produto else "")
     print(f"Verificando {len(uniq)} sites (gateway: {a.alvo}{extra})…", file=sys.stderr)
+    if conferir:
+        n_conf = sum(D.host(s) in conferir for s in uniq)
+        print(f"  Desses, {n_conf} já classificados em que falta só conferir {o_que_conferir(conferir.values(), produto)}"
+              " (só a página inicial e a busca da loja)", file=sys.stderr)
     results: list[Result] = []
     pos: dict[str, int] = {}
     if reuso:
@@ -1807,9 +1902,10 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
     # arquivo da varredura em que foram lidos (cada varredura de uma lista enorme não copia a lista inteira). Se a
     # varredura anterior está na mesma pasta (a mesma busca no mesmo dia), o arquivo dela fica guardado ao lado.
     # Na linha de comando (--reaproveitar) a saída tem todos.
+    # (os conferidos agora são gravados sempre: o produto ou o nicho conferido serve para a próxima varredura)
     gravar = None
     if anteriores and guarda_anterior(Path(a.saida + ".json")):
-        gravar = lambda r: not r._reaproveitado or vai_para_a_planilha(r, todos)  # noqa: E731
+        gravar = lambda r: not r._reaproveitado or r._conferido or vai_para_a_planilha(r, todos)  # noqa: E731
 
     def salva_ja():
         # chamado se você fechar a janela (X) ou apertar Ctrl+C: grava o que já foi lido até este instante.
@@ -1857,13 +1953,23 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
         novos: list[Result] = []
         lidos = 0
         salvo_em, pode_salvar = 0, 0.0  # último salvamento parcial (nº do site) e quando pode salvar de novo
-        futs = {ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando): s
-                for s in sites}
+        def tarefa(s: str):
+            anterior = conferir.get(D.host(s)) if conferir and rotulo == "Verificados" else None
+            if anterior is not None:  # já classificado: só confere o produto ou o nicho na página inicial
+                return ex.submit(conferir_site, anterior, a.alvo, nicho, timeout, a.proxy, produto, quando)
+            return ex.submit(scan_site, s, a.alvo, a.so_lojas, nicho, timeout, a.proxy, produto, quando)
+
+        futs = {tarefa(s): s for s in sites}
         for i, fut in enumerate(as_completed(futs), 1):
             try:
                 r = fut.result()
             except Exception as e:  # nunca derruba a varredura por causa de um site
-                r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
+                anterior = conferir.get(D.host(futs[fut])) if conferir and rotulo == "Verificados" else None
+                if anterior is not None:  # a leitura anterior continua valendo
+                    anterior._conferido = True
+                    r = _nao_conferiu(anterior, f"erro {type(e).__name__}")
+                else:
+                    r = Result(site=futs[fut], status=f"erro: {type(e).__name__}", alvo=a.alvo)
             novos.append(r)
             if rotulo == "Verificados":
                 pos[r.site] = len(results)
@@ -1968,6 +2074,9 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
         resumo += f"; {sum(tela.interessa(r) for r in results)} vendem {produto.nome}"
     if reuso:
         resumo += f"; reaproveitados de varreduras anteriores, sem ler de novo: {len(reuso)}"
+    conferidos = sum(r._conferido for r in results)
+    if conferidos:
+        resumo += f"; já classificados, conferidos só na página inicial: {conferidos}"
     if a.tela_so_alvo:
         print(f"\n\nConcluído: {resumo}.", file=sys.stderr)
     else:

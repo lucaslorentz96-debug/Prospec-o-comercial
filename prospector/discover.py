@@ -254,10 +254,34 @@ def _classificou(r: dict) -> bool:
 
 
 def _vale(r: dict) -> tuple:
-    """Para escolher entre duas leituras do mesmo site: a que classificou, depois a mais nova; na mesma data, a
-    original, e não a cópia gravada por uma varredura que a reaproveitou (a cópia pode ter perdido o produto
-    conferido, que não valia para aquela busca)."""
-    return _classificou(r), str(r["lido_em"]), "(varredura anterior)" not in str(r.get("observacao") or "")
+    """Para escolher entre duas leituras do mesmo site: a que classificou, depois a mais nova. Na mesma data
+    (a mesma leitura, gravada de novo por uma varredura que a reaproveitou), fica a do arquivo mais novo."""
+    return _classificou(r), str(r["lido_em"])
+
+
+def produtos_conferidos(r: dict) -> dict:
+    """Os produtos conferidos numa leitura: busca → [vende_produto, achados, data]. Inclui o formato de antes
+    (uma busca só, em produto_busca)."""
+    d = r.get("produtos_conferidos")
+    out = {}
+    for k, v in (d.items() if isinstance(d, dict) else ()):
+        if isinstance(v, (list, tuple)) and v and v[0] in ("sim", "provavel", "nao"):
+            out[str(k)] = [v[0], str(v[1] if len(v) > 1 and v[1] else ""), str(v[2] if len(v) > 2 and v[2] else "")]
+    busca, vende = r.get("produto_busca"), r.get("vende_produto")
+    if busca and vende in ("sim", "provavel", "nao") and str(busca) not in out:
+        out[str(busca)] = [vende, str(r.get("produtos_achados") or ""), str(r.get("lido_em") or "")]
+    return out
+
+
+def _junta_produtos(fica: dict, outra: dict):
+    """Os produtos conferidos nas duas leituras do mesmo site ficam na que vale (de cada produto, a resposta
+    mais nova): nenhuma busca já feita se perde."""
+    a, b = produtos_conferidos(fica), produtos_conferidos(outra)
+    for k, v in b.items():
+        if k not in a or v[2] > a[k][2]:
+            a[k] = v
+    if a:
+        fica["produtos_conferidos"] = a
 
 
 def _contexto(arq: Path, linhas: list) -> dict:
@@ -325,8 +349,13 @@ def classificados(hosts: set[str] | None = None, pasta: Path | None = None, dias
             if str(r["lido_em"]) < limite:
                 continue
             atual = melhor.get(h)
-            if atual is None or _vale(r) > _vale(atual):
+            if atual is None:
                 melhor[h] = r
+                continue
+            if _vale(r) > _vale(atual):
+                melhor[h], r, atual = r, atual, r
+            if _classificou(r) and r.get("status") == "ok":
+                _junta_produtos(atual, r)
         del linhas
     return melhor
 

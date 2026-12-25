@@ -38,8 +38,9 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
      que as varreduras dos últimos 6 meses **já classificaram** não são lidos de novo: entram direto na lista e
      na planilha, com o resultado daquela leitura (a coluna `observacao` diz "lido em 15/12/2026 (varredura
      anterior)"), e o número de sites a verificar conta só os outros. Vale também procurando **outro gateway**:
-     cada leitura guarda o que achou de todos os gateways, não só do procurado. As varreduras anteriores são
-     as da pasta `resultados`. Veja abaixo quando um site já lido é lido de novo;
+     cada leitura guarda o que achou de todos os gateways, não só do procurado. Numa busca por **outro
+     produto**, a loja já lida só confere o produto (página inicial e busca da loja, ~3x mais rápido). As
+     varreduras anteriores são as da pasta `resultados`. Veja abaixo quando um site já lido é lido de novo;
    - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`. Pode **rolar a janela para cima** para ver as lojas já
@@ -64,22 +65,30 @@ ela tiver menos de 6 meses: o site entra na planilha **sem ser lido de novo**, e
 nunca lidos. Na tela, as lojas que vieram de uma leitura anterior aparecem com `[lido em 15/12/2026]`.
 Fora do ar, sem página inicial e "não permite robôs" também valem como estão.
 
-O site é **lido de novo** quando a leitura anterior não basta para a busca de agora:
+Quando falta **só conferir o produto** (a loja já foi lida, mas nunca com esta busca) ou **só o nicho** (nicho
+com as suas próprias palavras, que não aparecem no endereço, no título nem na descrição), o programa lê só a
+**página inicial** e a busca da própria loja, sem ler a loja inteira de novo: cerca de 3 vezes mais rápido.
+Os gateways ficam como na leitura anterior. Na tela aparece `[lido em 15/12/2026; produto conferido agora]`, e
+a resposta fica guardada: uma busca futura do mesmo produto nessas lojas não confere de novo. Com "todos os
+gateways", toda loja confere o produto; com um gateway só, as que usam esse gateway.
+
+O site é **lido de novo** por inteiro quando a leitura anterior não basta para a busca de agora:
 
 - a leitura falhou (não respondeu a tempo, recusou o robô, erro): esses vão para o **fim da fila**;
 - a loja foi lida só pela página inicial (estava fora do nicho daquela varredura) e esta varredura leria as
-  outras páginas (sem nicho, ou a loja é do nicho de agora);
-- na busca por produto, a loja tem o gateway procurado e o produto ainda não foi conferido nela (com
-  "todos os gateways", toda loja confere o produto);
-- não dá para saber se a loja com o gateway é do nicho de agora (nicho com as suas próprias palavras, que
-  não aparecem no endereço, no título nem na descrição);
+  outras páginas (sem nicho, ou a loja é do nicho de agora). Essas lojas entram na fila junto com os sites
+  nunca lidos, na mesma ordem;
 - leituras feitas pela versão anterior do programa, procurando outro gateway, não guardaram a prova dos outros
   gateways: as lojas que têm o gateway de agora são lidas de novo (e vêm primeiro na fila). As outras entram
   direto. Um "confirmado" antigo que só tinha o selo ou o script do gateway entra como "só selo" ou
   "instalado", como na planilha.
 
-O arquivo de cada varredura (`varredura.json`) guarda o que ela leu e, dos reaproveitados, só os que entram na
-planilha; os outros continuam no arquivo da varredura em que foram lidos. Assim, varrer de novo uma lista de
+No fim, o passe de login não oferece de novo as lojas que você já abriu logado numa varredura anterior e
+continuaram só com o selo (abrir de novo daria o mesmo).
+
+O arquivo de cada varredura (`varredura.json`) guarda o que ela leu e, dos reaproveitados, os que entram na
+planilha e os que tiveram o produto ou o nicho conferido; os outros continuam no arquivo da varredura em que
+foram lidos. Assim, varrer de novo uma lista de
 centenas de milhares de sites não copia a lista inteira a cada vez. Se você roda a mesma busca de novo no
 mesmo dia (mesma pasta), o arquivo da anterior fica guardado ao lado, como `varredura_<data>_<hora>.json`.
 Numa lista enorme, a planilha é refeita a cada 500 sites, mas sem gastar mais de ~5% do tempo salvando.

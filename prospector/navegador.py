@@ -597,9 +597,11 @@ def sites_bloqueados(caminho: str) -> list[str]:
     return out
 
 
-def sites_para_login(caminho: str) -> list[str]:
+def sites_para_login(caminho: str, pular_logadas: bool = True) -> list[str]:
     """Lojas lidas que só mostram selo (um gateway aparece, mas nenhum confirmado): dá para confirmar logando.
-    De um .json do scraper ou planilha .xlsx; num .txt, as linhas (você escolhe as lojas)."""
+    De um .json do scraper ou planilha .xlsx; num .txt, as linhas (você escolhe as lojas).
+    As lidas agora vêm antes das que vieram de uma varredura anterior. pular_logadas: tira as que já foram lidas
+    depois do seu login (numa varredura anterior) e continuam só com selo: abrir de novo daria o mesmo."""
     p = Path(caminho)
     if p.suffix.lower() == ".txt":
         return SC.read_sites([str(p)])
@@ -614,15 +616,18 @@ def sites_para_login(caminho: str) -> list[str]:
             it = wb[aba].iter_rows(values_only=True)
             cab = [str(c or "") for c in next(it, [])]
             rows += [dict(zip(cab, linha)) for linha in it]
-    vistos, out = set(), []
+    vistos, out, de_antes = set(), [], []
     for r in rows:
         site = str(r.get("site") or "")
         gw = str(r.get("gateways") or "")
         if site.startswith("http") and str(r.get("status") or "") == "ok" and site not in vistos \
                 and "(selo)" in gw and "(confirmado)" not in gw:
             vistos.add(site)
-            out.append(site)
-    return out
+            obs = str(r.get("observacao") or "")
+            if pular_logadas and "depois do seu login" in obs:
+                continue
+            (de_antes if "(varredura anterior)" in obs else out).append(site)
+    return out + de_antes
 
 
 def main(argv=None):

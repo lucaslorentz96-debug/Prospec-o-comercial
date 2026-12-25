@@ -10,6 +10,7 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
+from typing import NamedTuple
 
 from prospector import ao_fechar as AF
 from prospector import compilar, discover, scraper
@@ -159,33 +160,85 @@ def _lidos_no_fim(listas: list[list[str]], lidos: set[str]) -> list[list[str]]:
     return out + [fim]
 
 
+class Separados(NamedTuple):
+    reuso: list  # já classificados: entram na planilha sem ler de novo
+    conferir: list  # já classificados, falta só conferir o produto ou o nicho (os sites estão em antes/novos)
+    antes: list  # fila: primeiro as lojas que já usam o gateway (para conferir o produto, ler de novo…)
+    novos: list  # fila: depois os nunca lidos e os lidos só em parte, na ordem da lista
+    fim: list  # fila: por último os que deram erro na última leitura
+    reler: int  # lidos antes, mas só em parte: lidos de novo por inteiro (estão em antes/novos)
+    nunca: int  # sem leitura nas varreduras anteriores (estão em antes/novos)
+    sites_conferir: set  # os sites (como na lista) de conferir
+
+
 def _separar(sites: list[str], anteriores: dict, alvo: str, nicho: str | None, produto: Produto | None,
-             primeiro: set[str] = frozenset()) -> tuple[list, list[str], list[str], list[str]]:
-    """Divide a lista em:
-    - já classificados nas varreduras anteriores (resultados prontos: entram na planilha sem ler de novo);
-    - os que vão primeiro: lojas que já usam o gateway, mas precisam de nova leitura (para conferir o produto, o
-      nicho ou a evidência deste gateway), e as lojas conhecidas de planilhas antigas (`primeiro`);
-    - os nunca lidos;
-    - os lidos antes que precisam de nova leitura, sem sinal do gateway (deram erro, ou foram lidos só em parte):
-      vão para o fim da fila."""
+             primeiro: set[str] = frozenset()) -> Separados:
+    """Divide a lista em: já classificados (entram na planilha sem ler de novo); já classificados em que falta
+    só conferir o produto ou o nicho (a varredura lê só a página inicial e a busca da loja); e a fila dos que
+    serão lidos: primeiro as lojas que já usam o gateway e as lojas conhecidas de planilhas antigas
+    (`primeiro`), depois os nunca lidos junto com os lidos só em parte (na ordem da lista: lojas lidas só pela
+    página inicial numa busca de outro nicho valem tanto quanto um site nunca lido) e, por último, os que deram
+    erro na última leitura."""
     todos = alvo == "todos"
     matcher = NichoMatcher.from_arg(nicho) if nicho else None
     quando = "todos" if todos else "alvo"
     usa = discover._usa(None if todos else alvo)
-    reuso, antes, novos, fim = [], [], [], []
+    reuso, conferir, antes, novos, fim, reler, nunca, sites_conferir = [], [], [], [], [], 0, 0, set()
     for s in sites:
         linha = anteriores.get(discover.host(s))
         if linha is None:
             (antes if s in primeiro else novos).append(s)
+            nunca += 1
             continue
         r = scraper.reaproveitar(linha, alvo, matcher, produto, quando, so_lojas=True)
-        if r is not None:
+        if r is not None and not r._conferir:
             reuso.append(r)
-        elif s in primeiro or (linha.get("status") == "ok" and usa(linha)):
+            continue
+        ok = linha.get("status") == "ok"
+        if r is not None:
+            conferir.append(r)
+            sites_conferir.add(s)
+        elif ok or s in primeiro:
+            reler += 1
+        if s in primeiro or (ok and usa(linha)):
             antes.append(s)
+        elif ok:
+            novos.append(s)
         else:
             fim.append(s)
-    return reuso, antes, novos, fim
+    return Separados(reuso, conferir, antes, novos, fim, reler, nunca, sites_conferir)
+
+
+# conferir só o produto (página inicial + busca da loja) leva ~1/3 do tempo de ler a loja inteira
+PESO_CONFERIR = 0.35
+
+
+def _custo(sites: list[str], sites_conferir: set) -> int:
+    """Quantos sites inteiros dá o tempo destes (para a estimativa de tempo)."""
+    n = len(sites)
+    if sites_conferir:
+        n -= round((1 - PESO_CONFERIR) * sum(s in sites_conferir for s in sites))
+    return n
+
+
+def _linhas_da_separacao(sep: Separados, alvo: str, produto: Produto | None, nunca: int | None = None,
+                         minha_lista: bool = False):
+    """O que a tela mostra da separação (os números alinhados à direita, como as outras contagens)."""
+    if sep.reuso:
+        print(f"  {len(sep.reuso):>7} já classificados nas varreduras dos últimos 6 meses: entram na planilha sem "
+              f"ler de novo{_o_que_tem(sep.reuso, alvo, produto)}")
+    if sep.conferir:
+        print(f"  {len(sep.conferir):>7} já classificados em que falta só conferir "
+              f"{scraper.o_que_conferir(sep.conferir, produto)}: leio só a página inicial e a busca da loja "
+              "(~3x mais rápido)")
+    if sep.reler:
+        print(f"  {sep.reler:>7} lidos antes, mas sem tudo o que esta busca precisa (só a página inicial, numa busca "
+              "de outro nicho, ou leitura da versão antiga): leio de novo por inteiro")
+    if nunca is not None:
+        print(f"  {nunca:>7} nunca lidos")
+    if sep.fim:
+        print(f"  {len(sep.fim):>7} deram erro na última leitura (demoraram, recusaram o robô): "
+              + ("leio de novo" if minha_lista else "ficam para o fim"))
 
 
 def _o_que_tem(reuso: list, alvo: str, produto: Produto | None) -> str:
@@ -268,8 +321,13 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str, arg
 
     try:
         sites = NV.sites_para_login(str(bruto_json))
+        ja_logadas = len(NV.sites_para_login(str(bruto_json), pular_logadas=False)) - len(sites)
     except Exception:
         return
+    if ja_logadas:
+        print(f"\n  {ja_logadas} {'loja' if ja_logadas == 1 else 'lojas'} com selo já "
+              f"{'foi lida' if ja_logadas == 1 else 'foram lidas'} depois do seu login numa varredura anterior "
+              "(continua só com selo): não abro de novo.")
     if not sites:
         return
     print("\n" + "-" * 64)
@@ -400,11 +458,12 @@ def main():
             return
         sites = [l.strip() for l in Path(caminho).read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
         print("\nProcurando os sites que as varreduras dos últimos 6 meses já classificaram…")
-        reuso = _separar(sites, discover.classificados({discover.host(s) for s in sites}), alvo, nicho, produto)[0]
+        sep = _separar(sites, discover.classificados({discover.host(s) for s in sites}), alvo, nicho, produto)
+        reuso, conferir, sites_conferir = sep.reuso, sep.conferir, sep.sites_conferir
         if reuso:  # os outros seguem na ordem da sua lista
             ja = {discover.host(r.site) for r in reuso}
             sites = [s for s in sites if discover.host(s) not in ja]
-            print(f"  {len(reuso):>7} já classificados: entram na planilha sem ler de novo{_o_que_tem(reuso, alvo, produto)}")
+        _linhas_da_separacao(sep, alvo, produto, minha_lista=True)
         sugestao = len(sites)
     else:
         amplo = fonte == fontes[1]
@@ -418,12 +477,15 @@ def main():
         candidatos = conhecidas + c0 + c1 + c2
         # já classificados nos últimos 6 meses: entram na planilha sem ler de novo; o tempo vai para os outros
         print("Procurando os sites que as varreduras dos últimos 6 meses já classificaram…")
-        reuso, antes, novos, fim = _separar(candidatos, discover.classificados({discover.host(s) for s in candidatos}),
-                                            alvo, nicho, produto, set(conhecidas))
+        anteriores = discover.classificados({discover.host(s) for s in candidatos})
+        sep = _separar(candidatos, anteriores, alvo, nicho, produto, set(conhecidas))
+        reuso, conferir, sites_conferir = sep.reuso, sep.conferir, sep.sites_conferir
         # lidos em planilhas antigas (sem o .json) sem o gateway escolhido, ou que não são loja: fim da fila
-        novos, fim_planilhas = _lidos_no_fim([novos], discover.ja_lidos(None if todos else alvo, jsons=False))
-        fim += fim_planilhas
-        sites = antes + novos + fim
+        # (quem tem leitura num .json já foi separado acima)
+        novos, fim_planilhas = _lidos_no_fim(
+            [sep.novos], discover.ja_lidos(None if todos else alvo, jsons=False) - set(anteriores))
+        del anteriores
+        sites = sep.antes + novos + sep.fim + fim_planilhas
         quem = f"usam {alvo}" if not todos else "têm gateway identificado"
         print()
         if conhecidas:
@@ -441,16 +503,13 @@ def main():
         if amplo:
             print(f"  {len(c2):>7} outros sites (a maioria não é loja e é descartada rápido)")
         print("  Desses:")
-        if reuso:
-            print(f"  {len(reuso):>7} já classificados nas varreduras dos últimos 6 meses: entram na planilha sem ler "
-                  f"de novo{_o_que_tem(reuso, alvo, produto)}")
-        if antes:
-            print(f"  {len(antes):>7} lojas que já {quem}, para ler de novo: vêm primeiro")
-        print(f"  {len(novos):>7} nunca lidos")
-        if fim:
-            print(f"  {len(fim):>7} lidos antes, mas sem leitura completa para aproveitar (deram erro ou foram lidos "
-                  "só em parte): ficam para o fim")
-        sugestao = len(antes) + len(novos)
+        _linhas_da_separacao(sep, alvo, produto, nunca=sep.nunca - len(fim_planilhas))
+        if fim_planilhas:
+            motivo = "não são loja" if todos else f"não usam {alvo}"
+            print(f"  {len(fim_planilhas):>7} que planilhas antigas (sem o .json) dizem que {motivo}: ficam para o fim")
+        if sep.antes:
+            print(f"  As {len(sep.antes)} lojas que já {quem} vêm primeiro na fila.")
+        sugestao = len(sep.antes) + len(novos)
         sugestao = (min(sugestao, 20000) if amplo else sugestao) or len(sites)
     if not sites and not reuso:
         print("Nenhum site encontrado." + ("" if fonte == fontes[2] else " Tente outras palavras-chave."))
@@ -458,7 +517,8 @@ def main():
     if sites:
         fora = f" (fora os {len(reuso)} já classificados, que entram direto)" if reuso else ""
         print(f"\n{len(sites)} sites para ler{fora}. Os mais promissores e mais acessados são verificados primeiro.")
-        print(f"Tempo estimado para {sugestao}: ~{_tempo(sugestao, ritmo)} (referência: 1000 sites ≈ "
+        print(f"Tempo estimado para {sugestao}: ~{_tempo(_custo(sites[:sugestao], sites_conferir), ritmo)} "
+              f"(referência: 1000 sites ≈ "
               f"{_tempo(1000, ritmo)}, 5000 ≈ {_tempo(5000, ritmo)}).")
         print("A planilha vai sendo atualizada durante a varredura: dá para abrir antes de terminar.")
         limite = perguntar("Quantos sites verificar?" + (" (sem contar os já classificados)" if reuso else ""),
@@ -493,7 +553,7 @@ def main():
             pass
 
     mais = f" + {len(reuso)} já classificados" if reuso else ""
-    tempo = f" (~{_tempo(len(sites), ritmo)})" if sites else ""
+    tempo = f" (~{_tempo(_custo(sites, sites_conferir), ritmo)})" if sites else ""
     print(f"\nVerificando {len(sites)} sites{mais}{tempo}. Pode deixar a janela aberta.")
     print(f"Planilha (atualizada a cada 500 sites): {planilha}")
     print("Se quiser parar antes: feche esta janela (X) ou aperte Ctrl+C. Salvo o que já foi lido e abro a planilha.\n")
@@ -506,7 +566,7 @@ def main():
         args += ["--produto", produto.texto]
     if usar_navegador:
         args += ["--navegador"]
-    scraper.main(args, ao_salvar=atualizar_planilha, anteriores=reuso)
+    scraper.main(args, ao_salvar=atualizar_planilha, anteriores=reuso + conferir)
 
     # 6) Planilha final
     print()
