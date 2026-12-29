@@ -1945,3 +1945,213 @@ def test_ctrl_c_de_novo_enquanto_salva_nao_mostra_erro(af, tmp_path):
     avisos = []
     assert af.terminar_aqui(avisos.append) is True
     assert any("Parado de novo" in a for a in avisos)
+
+
+def test_quem_recusou_o_robo_vai_na_observacao_e_no_resumo():
+    from prospector import scraper as SC
+
+    assert S.protecao({"Server": "cloudflare", "CF-RAY": "x"}, "<title>Um momento…</title>") == "Cloudflare"
+    assert S.protecao({"Server": "Varnish"}, '<div id="px-captcha"></div>') == "PerimeterX"  # a página vale mais
+    assert S.protecao({"Server": "Vercel"}, "<title>Vercel Security Checkpoint</title>") == "Vercel"
+    assert S.protecao({"Server": "nginx"}, "Forbidden") == ""
+
+    class Resposta:
+        def __init__(self, cabecalhos):
+            self.headers = cabecalhos
+
+    # a Tray recusa pela Azion (intermediário): na observação vai o nome da plataforma
+    r = Result(site="https://loja.com.br/", plataforma="Tray")
+    SC._quem_recusou(r, Resposta({"Server": "azion webserver"}), "")
+    assert r.observacao == "recusou o robô (Tray)"
+    r = Result(site="https://outra.com.br/", plataforma="Shopify")
+    SC._quem_recusou(r, Resposta({"Server": "cloudflare"}), "<title>Attention Required! | Cloudflare</title>")
+    assert r.observacao == "recusou o robô (Cloudflare)"
+
+    navegador = 'aberto no navegador: pediu a verificação "não sou robô" (Cloudflare) e ela não passou sozinha'
+    rs = [Result(site=f"https://{i}.com.br/", status=st, observacao=obs, plataforma=pl)
+          for i, (st, obs, pl) in enumerate([
+              ("bloqueado_antibot", "recusou o robô (Cloudflare)", ""), ("bloqueado_antibot", navegador, ""),
+              ("http_403", "aberto no navegador: o site recusou também (Tray)", "Tray"), ("http_403", "", "Tray"),
+              ("http_429", "", ""), ("ok", "", "")])]
+    linhas = SC.resumo_falhas(rs)
+    assert linhas[1].split()[0] == "5" and "recusaram o robô" in linhas[1]
+    assert linhas[2].strip() == "Cloudflare 2 · Tray 2 · sem identificar 1"
+
+
+def test_navegador_espalha_os_sites_pelos_servidores_e_para_num_servidor_que_recusa_tudo():
+    import threading
+    import time
+
+    from prospector import navegador as NV
+
+    srv = {f"t{i}": "1.1.1.1" for i in range(6)} | {"a": "2.2.2.2", "b": "3.3.3.3", "c": "4.4.4.4"}
+    sites = ["t0", "t1", "t2", "a", "t3", "b", "t4", "c", "t5", "sem-ip"]
+    # 3 abas: o mesmo servidor não aparece 2 vezes em 3 sites seguidos enquanto há outros; no fim, vai assim mesmo
+    assert NV.espalha(sites, srv, 3) == ["t0", "a", "b", "t1", "c", "sem-ip", "t2", "t3", "t4", "t5"]
+    assert NV.espalha(sites, srv, 1) == sites  # uma aba: a ordem não muda
+
+    # no máximo 2 sites do mesmo servidor abertos ao mesmo tempo
+    vagas = NV.Vagas({f"s{i}": "1.1.1.1" for i in range(5)}, por_servidor=2)
+    abertos, pico, trava = [0], [0], threading.Lock()
+
+    def abre(site):
+        assert vagas.entra(site)
+        with trava:
+            abertos[0] += 1
+            pico[0] = max(pico[0], abertos[0])
+        time.sleep(0.05)
+        with trava:
+            abertos[0] -= 1
+        vagas.sai(site, Result(site=site, status="ok"))
+
+    fios = [threading.Thread(target=abre, args=(f"s{i}",)) for i in range(5)]
+    for f in fios:
+        f.start()
+    for f in fios:
+        f.join()
+    assert pico[0] == 2
+
+    # servidor de muitas lojas da lista que recusa 6 seguidas: bloqueou o IP; o resto dele fica para depois
+    srv = {f"s{i}": "9.9.9.9" for i in range(10)}
+    vagas = NV.Vagas(srv)
+    for i in range(5):
+        assert vagas.entra(f"s{i}")
+        vagas.sai(f"s{i}", Result(site=f"s{i}", status="http_403", plataforma="Tray"))
+    assert vagas.entra("s5")
+    vagas.sai("s5", Result(site="s5", status="erro: ConnectionError", plataforma="Tray"))
+    assert not vagas.entra("s6") and vagas.bloqueando == {"9.9.9.9"}
+    assert "o servidor deles (Tray) recusou 6 seguidas" in vagas.aviso(4)
+
+    def recusas(vagas, status, n, obs=""):
+        for i in range(n):
+            vagas.entra(f"s{i % 10}")
+            vagas.sai(f"s{i % 10}", Result(site="x", status=status[i] if isinstance(status, list) else status,
+                                           observacao=obs))
+
+    vagas = NV.Vagas(srv)  # um site lido no meio zera a conta
+    recusas(vagas, ["http_403"] * 5 + ["ok"] + ["http_403"] * 5, 11)
+    assert not vagas.bloqueando
+    vagas = NV.Vagas(srv)  # o endereço da Cloudflare atende sites de donos diferentes: não conta
+    recusas(vagas, "http_403", 8, "recusou o robô (Cloudflare)")
+    assert not vagas.bloqueando
+    vagas = NV.Vagas({f"s{i}": "8.8.8.8" for i in range(7)})  # poucos sites no servidor: não é de plataforma
+    recusas(vagas, "http_403", 7)
+    assert not vagas.bloqueando
+
+
+def test_navegador_separa_os_sites_que_pedem_o_clique():
+    from types import SimpleNamespace
+
+    from prospector import navegador as NV
+
+    nav = SimpleNamespace(pulados={"b.com.br"}, logados=set(), humano=set())
+    r = Result(site="https://a.com.br/", status="bloqueado_antibot", observacao="recusou o robô (Cloudflare)")
+    r.observacao = NV._observacao(nav, r)
+    assert r.observacao == ('aberto no navegador: pediu a verificação "não sou robô" (Cloudflare) e ela não '
+                            'passou sozinha')
+    r2 = Result(site="https://b.com.br/", status="bloqueado_antibot")
+    r2.observacao = NV._observacao(nav, r2)
+    assert r2.observacao == 'aberto no navegador: pediu a verificação "não sou robô" e ninguém clicou'
+    r3 = Result(site="https://c.com.br/", status="http_403", plataforma="Tray")
+    r3.observacao = NV._observacao(nav, r3)
+    assert r3.observacao == "aberto no navegador: o site recusou também (Tray)"
+    antigo = {"site": "https://d.com.br/", "status": "bloqueado_antibot",
+              "observacao": 'aberto no navegador: o site pediu verificação "não sou robô" e ela não foi concluída'}
+    so_robo = {"site": "https://e.com.br/", "status": "bloqueado_antibot", "observacao": "recusou o robô (Cloudflare)"}
+    assert NV.sites_para_clique([r, r2, r3, antigo, so_robo]) == ["https://a.com.br/", "https://b.com.br/",
+                                                                   "https://d.com.br/"]
+
+
+def test_recuperar_so_os_recusados_que_continuam_sem_leitura(tmp_path):
+    import json
+    import os
+    import time
+
+    from prospector import navegador as NV
+
+    pasta = tmp_path / "resultados" / "perfume_getnet_20261228"
+    pasta.mkdir(parents=True)
+    hoje = time.strftime("%Y-%m-%d")
+
+    def linha(site, status, obs=""):
+        return {"site": site, "status": status, "observacao": obs, "usa_alvo": "nao", "nicho": "", "lido_em": hoje}
+
+    fonte = pasta / "varredura.json"
+    fonte.write_text(json.dumps([
+        linha("https://a.com.br/", "bloqueado_antibot"), linha("https://b.com.br/", "http_403"),
+        linha("https://c.com.br/", "http_403"), linha("https://d.com.br/", "erro: ReadTimeout"),
+        linha("https://e.com.br/", "ok"), linha("https://f.com.br/", "fora_do_ar")]), encoding="utf-8")
+    nav = pasta / "navegador_20261229_101010.json"
+    nav.write_text(json.dumps([
+        linha("https://b.com.br/", "ok", "lido pelo navegador"),
+        linha("https://c.com.br/", "bloqueado_antibot",
+              'aberto no navegador: pediu a verificação "não sou robô" (Cloudflare) e ela não passou sozinha')]),
+        encoding="utf-8")
+    agora = time.time()
+    os.utime(fonte, (agora - 100, agora - 100))  # a leitura do navegador é a mais nova
+    os.utime(nav, (agora, agora))
+    # b já foi lido pelo navegador; c só abre com o seu clique; e (lido) e f (fora do ar) não recusaram
+    assert NV.pendentes([fonte], tmp_path / "resultados") == {
+        fonte: (["https://a.com.br/", "https://d.com.br/"], ["https://c.com.br/"])}
+
+
+def test_assistente_guarda_a_busca_e_deduz_a_das_varreduras_antigas(tmp_path):
+    import json
+
+    import iniciar
+
+    pasta = tmp_path / "perfume_getnet_20261228"
+    pasta.mkdir()
+    args = [str(pasta / "varredura.json"), "-o", str(pasta / "prospeccao_perfume_getnet.xlsx"), "--alvo", "Getnet",
+            "--so-alvo", "--produto", "perfume", "--nomes-site", "parfum"]
+    iniciar._salvar_busca(pasta, "Getnet", Produto("perfume"), None, "parfum", args)
+    busca = iniciar._busca_da_pasta(pasta)
+    assert busca["planilha"] == "prospeccao_perfume_getnet.xlsx" and busca["opcoes"] == args[3:]
+    assert busca["alvo"] == "Getnet" and busca["produto"] == "perfume" and busca["nomes_site"] == "parfum"
+    # varredura de antes do busca.json: o gateway e o produto saem das leituras (o produto com o nome da pasta)
+    (pasta / "busca.json").unlink()
+    (pasta / "varredura.json").write_text(json.dumps([
+        {"site": "https://a.com.br/", "alvo": "Getnet",
+         "produtos_conferidos": {"perfume": ["sim", "", "2026-12-28"], "whey": ["nao", "", "2026-12-01"]}},
+        {"site": "https://b.com.br/", "alvo": "Getnet", "produtos_conferidos": {"whey": ["nao", "", "2026-12-01"]}},
+    ]), encoding="utf-8")
+    assert iniciar._busca_da_pasta(pasta) == {"alvo": "Getnet", "produto": "perfume", "deduzida": True}
+    assert iniciar._com_json(args, "x.json") == [args[0], "x.json"] + args[1:]
+    (pasta / "sites.txt").write_text("c.com.br\nb.com.br\na.com.br\n", encoding="utf-8")
+    assert iniciar._na_ordem_da_fila(["https://a.com.br/", "https://zz.com.br/", "https://c.com.br/"], pasta) == \
+        ["https://c.com.br/", "https://a.com.br/", "https://zz.com.br/"]
+
+
+def test_gravador_do_navegador_salva_aos_poucos_e_ao_fechar(af, tmp_path):
+    import json
+
+    from prospector import navegador as NV
+
+    g = NV.Gravador(str(tmp_path / "nav"))
+    for i in range(3):
+        g.add(Result(site=f"https://{i}.com.br/", status="http_403"))
+    assert not (tmp_path / "nav.json").exists()  # poucos sites, pouco tempo: ainda só na memória
+    af.salvar_tudo()  # a janela do programa fechando
+    assert len(json.loads((tmp_path / "nav.json").read_text(encoding="utf-8"))) == 3
+    g.add(Result(site="https://1.com.br/", status="ok"))  # lido de novo: fica só a leitura mais nova
+    res = g.fim()
+    linhas = {r["site"]: r["status"] for r in json.loads((tmp_path / "nav.json").read_text(encoding="utf-8"))}
+    assert linhas == {"https://0.com.br/": "http_403", "https://1.com.br/": "ok", "https://2.com.br/": "http_403"}
+    assert len(res) == 3 and "navegador" not in af._salvadores
+
+
+def test_planilha_aceita_caractere_invisivel_na_descricao(tmp_path):
+    import json
+
+    from openpyxl import load_workbook
+
+    from prospector import compilar
+
+    j = tmp_path / "v.json"
+    j.write_text(json.dumps([{"site": "https://a.com.br/", "status": "ok", "titulo": "Loja\x0bA",
+                              "descricao": "em\x0btratamento", "gateways": "Rede (confirmado)", "usa_alvo": "nao",
+                              "nicho": "", "loja_virtual": "sim"}]), encoding="utf-8")
+    compilar.main([str(j), "-o", str(tmp_path / "p.xlsx"), "--alvo", "todos", "--quieto"])
+    textos = {c for ws in load_workbook(tmp_path / "p.xlsx").worksheets
+              for linha in ws.iter_rows(values_only=True) for c in linha if isinstance(c, str)}
+    assert "em tratamento" in textos and "Loja A" in textos

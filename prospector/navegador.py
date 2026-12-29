@@ -4,12 +4,17 @@ Como funciona:
   - usa o navegador já instalado (Microsoft Edge ou Google Chrome) por meio do Playwright;
   - perfil próprio em dados/navegador (não usa o seu Edge/Chrome do dia a dia, nem senhas ou histórico);
   - abre cada site como uma pessoa: página inicial, 1 página de pagamento e 1 de produto, com pausas;
-  - lê 4 sites ao mesmo tempo, cada um numa aba da mesma janela (--abas muda o número);
+  - lê 4 sites ao mesmo tempo, cada um numa aba da mesma janela (--abas muda o número; sozinho, 6);
   - a análise é a mesma do robô (gateway por meio de pagamento, plataforma, contatos, produto);
   - NÃO disfarça nada: o navegador se apresenta como controlado por automação, sem "user agent" falso, sem
     resolver CAPTCHA sozinho e sem serviços de quebra de CAPTCHA;
   - se o site mostrar "Verificando acesso…" / "Confirme que é humano", o programa espera a verificação do
     próprio site terminar; se ela pedir um clique, avisa na tela para VOCÊ clicar na janela (ou pula);
+  - sozinho (--espera 0, o que o assistente usa): não pede clique nenhum; o site cuja verificação não passa
+    sozinha fica separado, e no fim você escolhe se quer clicar nesses (sites_para_clique);
+  - não abre ao mesmo tempo várias lojas do mesmo servidor: Tray, Nuvemshop, Shopify… atendem milhares de
+    lojas no mesmo servidor, que recusa quem abre muitas de uma vez. Se o servidor de muitas lojas recusar
+    várias seguidas (bloqueio do seu IP por excesso de acessos), as lojas dele que faltam ficam para depois;
   - respeita o robots.txt.
 
 Uso (normalmente o assistente faz isso sozinho):
@@ -17,6 +22,7 @@ Uso (normalmente o assistente faz isso sozinho):
     python -m prospector.navegador resultados/prospeccao_todos_gateways.xlsx -o resultados/bloqueados_navegador
     python -m prospector.navegador resultados/x/varredura.json --alvo Getnet   (destaca um gateway)
     python -m prospector.navegador lista.txt --oculto        (sem janela; quem pedir clique é pulado)
+    python -m prospector.navegador resultados/x/varredura.json --sozinho   (robô devagar + navegador sem clique)
 """
 from __future__ import annotations
 
@@ -38,6 +44,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from . import ao_fechar as AF
 from . import scraper as SC
 from . import signatures as S
 from .nichos import NichoMatcher
@@ -47,6 +54,12 @@ PERFIL = Path(__file__).resolve().parent.parent / "dados" / "navegador"
 BLOQUEIOS = SC.PARA_O_NAVEGADOR  # o que o navegador relê de uma varredura anterior
 ESPERA_AUTOMATICA = 15  # segundos para a verificação do próprio site terminar sozinha
 ABAS = 4  # sites abertos ao mesmo tempo, um em cada aba
+ABAS_SOZINHO = 6  # sem ninguém clicando, dá para abrir mais
+POR_SERVIDOR = 2  # sites do mesmo servidor abertos ao mesmo tempo
+RECUSAS_SEGUIDAS = 6  # recusas seguidas de um servidor com muitas lojas: bloqueou o seu IP por excesso de acessos
+SERVIDOR_GRANDE = 8  # servidor de pelo menos tantos sites da lista: é de uma plataforma de lojas
+ADIADO = "adiado"  # o servidor do site estava recusando tudo: não foi aberto agora (fica como estava)
+PEDIU_CLIQUE = "pediu a verificação"  # na observação: a verificação "não sou robô" não passou sozinha
 
 
 class SemNavegador(RuntimeError):
@@ -145,6 +158,8 @@ class Navegador:
         self.logados: set[str] = set()  # sites em que você já entrou (o perfil guarda o cookie)
         self.recusou_login: set[str] = set()  # sites cujo login você pulou (não pergunta de novo)
         self.humano: set[str] = set()  # sites liberados com a sua ajuda
+        self.pulados: set[str] = set()  # sites em que você não clicou na verificação (pulou ou não respondeu)
+        self.desafios: dict[str, str] = {}  # site → tela de verificação que não passou (não abre de novo)
         self.sem_resposta = 0  # pedidos seguidos sem resposta: depois de 2, para de pedir (você saiu de perto)
         self.fechado = False  # a janela foi fechada (por você ou no fim)
         self._parado = False
@@ -203,7 +218,19 @@ class Navegador:
             raise SemNavegador("nenhum navegador abriu (" + "; ".join(erros) + ")")
         self.ctx.set_default_timeout(30_000)
         self.ctx.on("close", lambda *_: setattr(self, "fechado", True))
+        self.ctx.on("page", self._popup)
         self._sobra = list(self.ctx.pages)  # a aba que o navegador abre sozinho vira a primeira aba
+
+    def _popup(self, page):
+        """Janela que o site abriu sozinho (propaganda, chat): fecha, para não acumular numa leitura longa."""
+        async def fecha():
+            try:
+                if await page.opener() is not None:
+                    await page.close()
+            except Exception:
+                pass
+
+        asyncio.ensure_future(fecha())
 
     def nova_aba(self) -> "Aba":
         aba = Aba(self, self._rodar(self._nova_pagina(), 60))
@@ -258,13 +285,21 @@ class Aba:
     def fechada(self) -> bool:
         return self.nav.fechado or self.page.is_closed()
 
+    def _limite(self, tempo: int) -> float | None:
+        """Tempo máximo de uma chamada. Sem ninguém para clicar, nada pode prender a aba (página que nunca
+        termina de carregar, servidor que não responde); com você clicando, a espera é a sua."""
+        if self.nav.visivel and self.nav.espera_humano > 0:
+            return None
+        return tempo + ESPERA_AUTOMATICA + 60
+
     def abrir(self, url: str, tempo: int = 35) -> Resposta:
         """Abre a página e devolve o HTML depois do JavaScript, com os endereços que a página carregou."""
-        return self.nav._rodar(self._abrir(url, tempo))
+        return self.nav._rodar(self._abrir(url, tempo), self._limite(tempo))
 
     def buscar(self, url: str, limite: int = 6_000_000) -> Resposta:
         """Arquivo (JSON, XML, robots.txt) pelo próprio navegador: fetch na página do mesmo site."""
-        return self.nav._rodar(self._buscar(url, limite))
+        tempo = self._limite(35)
+        return self.nav._rodar(self._buscar(url, limite), tempo and tempo + 30)
 
     def limpar(self):
         try:
@@ -349,6 +384,7 @@ class Aba:
                     nav.aviso("     liberado, continuando…")
                     return True
             nav.recusados.add(host)
+            nav.pulados.add(host)
             nav.sem_resposta = 0 if pulou else nav.sem_resposta + 1
             nav.aviso("     pulado (fica em \"Verificar manualmente\").")
             if nav.sem_resposta >= 2:
@@ -393,6 +429,9 @@ class Aba:
             return False
 
     async def _abrir(self, url: str, tempo: int) -> Resposta:
+        host = urlparse(url).netloc.lower()
+        if host in self.nav.desafios:  # a verificação deste site não passou: não abre de novo (dá a mesma tela)
+            return Resposta(url, 403, self.nav.desafios[host])
         self.reqs.clear()
         resp = await self._ir(url, tempo)
         await self._assenta()
@@ -401,8 +440,10 @@ class Aba:
         if resp is None and len(html) < 500:
             raise requests.ReadTimeout(f"a página não carregou em {tempo} s")
         if S.tela_de_verificacao(html):
-            if await self._espera_verificacao(urlparse(url).netloc.lower()):
+            if await self._espera_verificacao(host):
                 html, status = await self._html(), 200
+            else:
+                self.nav.desafios[host] = html
         if self.nav.logar and S.tela_de_login(html, self.page.url):
             if await self._espera_login(urlparse(url).netloc.lower()):
                 html, status = await self._html(), 200
@@ -483,12 +524,18 @@ class NavegadorFetcher(SC.Fetcher):
 
 def _observacao(nav: Navegador, r: SC.Result) -> str:
     host = urlparse(r.url_final or r.site).netloc.lower()
+    quem = SC.quem_recusou(r) if r.status != "ok" else ""
+    de = f" ({quem})" if quem else ""
     if r.status == "bloqueado_antibot":
-        return "aberto no navegador: o site pediu verificação \"não sou robô\" e ela não foi concluída"
+        como = "e ninguém clicou" if host in nav.pulados or urlparse(r.site).netloc.lower() in nav.pulados \
+            else "e ela não passou sozinha"
+        return f"aberto no navegador: {PEDIU_CLIQUE} \"não sou robô\"{de} {como}"
     if r.status == "fora_do_ar":
         return "aberto no navegador: o site está fora do ar"
-    if r.status.startswith(("http_", "erro")):
-        return "aberto no navegador: o site recusou também"
+    if r.status.startswith("http_"):
+        return f"aberto no navegador: o site recusou também{de}"
+    if r.status.startswith("erro"):
+        return f"aberto no navegador: não abriu também{de}"
     if host in nav.logados:
         return "lido pelo navegador depois do seu login"
     return "lido pelo navegador" + (" (depois da sua verificação)" if host in nav.humano else "")
@@ -500,25 +547,46 @@ FECHADO = "erro: navegador fechado"
 def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = None, produto: Produto | None = None,
           produto_quando: str = "alvo", visivel: bool = True, espera_humano: int = 90, so_lojas: bool = True,
           ao_resultado=None, aviso=None, canal: str | None = None, executavel: str | None = None,
-          abas: int = ABAS, logar: bool = False) -> list[SC.Result]:
+          abas: int = ABAS, logar: bool = False, servidor: dict[str, str] | None = None) -> list[SC.Result]:
     """Abre os sites no navegador, `abas` ao mesmo tempo (uma aba para cada), e devolve os resultados no
     mesmo formato do scraper. Se a janela for fechada, para e devolve o que já leu.
-    logar=True: pausa na parede de login para você entrar com seus dados e lê a loja já logada."""
+    espera_humano=0: trabalha sozinho, sem pedir clique (a verificação que não passa sozinha fica de lado).
+    logar=True: pausa na parede de login para você entrar com seus dados e lê a loja já logada.
+    No máximo POR_SERVIDOR sites do mesmo servidor ao mesmo tempo; os sites de um servidor que está recusando
+    tudo (ver Vagas) não são abertos e não entram no resultado (ficam como estavam)."""
     falar = aviso or (lambda m: print(m, file=sys.stderr, flush=True))
     if not sites:
         return []
+    if servidor is None:
+        if len(sites) > 300:
+            falar(f"  Separando os {len(sites)} sites por servidor (para não abrir muitos do mesmo de uma vez)…")
+        servidor = servidores(sites)
+    abas = max(1, min(abas, len(sites)))
+    sites = espalha(sites, servidor, abas)
+    vagas = Vagas(servidor, POR_SERVIDOR)
     nav = Navegador(visivel=visivel, espera_humano=espera_humano, canal=canal, executavel=executavel,
                     aviso=aviso, logar=logar)
-    abas = max(1, min(abas, len(sites)))
+    sozinho = visivel and espera_humano <= 0 and not logar
     falar(f"  Navegador aberto: {nav.canal}{'' if visivel else ' (oculto)'}, {abas} "
-          f"{'abas' if abas > 1 else 'aba'} ao mesmo tempo. Pode fechar a janela dele quando quiser: "
-          "o que já foi lido fica salvo.")
+          f"{'abas' if abas > 1 else 'aba'} ao mesmo tempo. "
+          + ("Ele trabalha sozinho: não precisa clicar em nada (pode minimizar a janela). " if sozinho else "")
+          + "Pode fechar a janela dele quando quiser: o que já foi lido fica salvo.")
     antes = SC.MAX_EXTRA_PAGES
     SC.MAX_EXTRA_PAGES = 1  # no navegador: início + 1 página de pagamento + 1 de produto
     livres: queue.Queue = queue.Queue()
     out: list[SC.Result] = []
 
     def um(site: str) -> SC.Result:
+        if not vagas.entra(site):  # o servidor dele está recusando tudo: fica para depois
+            return SC.Result(site=SC.normalize(site), status=ADIADO, alvo=alvo)
+        r = None
+        try:
+            r = _um(site)
+            return r
+        finally:
+            vagas.sai(site, r)
+
+    def _um(site: str) -> SC.Result:
         aba = livres.get()
         try:
             if nav.fechado:
@@ -545,10 +613,12 @@ def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = Non
             livres.put(aba)
 
     ex = None
+    adiados = 0
     try:
         for _ in range(abas):
             livres.put(nav.nova_aba())
-        ex = concurrent.futures.ThreadPoolExecutor(abas, thread_name_prefix="aba")
+        # o dobro de fios: quem espera a vez de um servidor não deixa uma aba parada
+        ex = concurrent.futures.ThreadPoolExecutor(abas * 2, thread_name_prefix="aba")
         futs = [ex.submit(um, s) for s in sites]
         for i, fut in enumerate(concurrent.futures.as_completed(futs), 1):
             r = fut.result()
@@ -556,6 +626,9 @@ def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = Non
                 if nav.fechado:
                     falar("\n  A janela do navegador foi fechada: parando o modo navegador.")
                     break
+                continue
+            if r.status == ADIADO:
+                adiados += 1
                 continue
             out.append(r)
             if ao_resultado:
@@ -567,7 +640,274 @@ def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = Non
         nav.fechar()
         if ex is not None:
             ex.shutdown(wait=True)
+    if adiados:
+        falar(vagas.aviso(adiados))
     return out
+
+
+# ---------------------------------------------------------------------- servidores compartilhados
+
+def servidores(sites: list[str], fios: int = 32) -> dict[str, str]:
+    """Endereço (IP) do servidor de cada site. Lojas da mesma plataforma (Tray, Nuvemshop, Shopify…) costumam
+    responder pelo mesmo servidor, que recusa quem abre muitas delas ao mesmo tempo. Site sem endereço fica de
+    fora (não existe mais: o robô e o navegador descobrem sozinhos)."""
+    import socket
+
+    def ip(site: str) -> tuple[str, str]:
+        host = urlparse(SC.normalize(site)).hostname or ""
+        try:
+            return site, socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)[0][4][0]
+        except (OSError, UnicodeError, IndexError, ValueError):
+            return site, ""
+
+    if not sites:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max(1, min(fios, len(sites))), thread_name_prefix="dns") as ex:
+        return {s: i for s, i in ex.map(ip, sites) if i}
+
+
+def espalha(sites: list[str], servidor: dict[str, str], janela: int) -> list[str]:
+    """A mesma ordem (os mais promissores primeiro), mas sem dois sites do mesmo servidor entre `janela` sites
+    seguidos, quando dá: os sites abertos ao mesmo tempo ficam em servidores diferentes. O site que precisa
+    esperar passa na frente assim que o servidor dele sai da janela."""
+    from collections import OrderedDict, deque
+
+    recentes: deque = deque(maxlen=max(0, janela - 1))  # servidores dos últimos sites da fila nova
+    espera: OrderedDict[str, deque] = OrderedDict()  # servidor → sites que esperam a vez (na ordem)
+    entrada, out = iter(sites), []
+
+    def tira(ip: str) -> str:
+        fila = espera[ip]
+        site = fila.popleft()
+        if not fila:
+            del espera[ip]
+        return site
+
+    while len(out) < len(sites):
+        site = next((tira(ip) for ip in espera if ip not in recentes), None)
+        if site is None:
+            novo = next(entrada, None)
+            if novo is None:  # só sobraram sites de servidores na janela: vai o mais antigo assim mesmo
+                site = tira(next(iter(espera)))
+            else:
+                ip = servidor.get(novo)
+                if ip and (ip in recentes or ip in espera):
+                    espera.setdefault(ip, deque()).append(novo)
+                    continue
+                site = novo
+        out.append(site)
+        recentes.append(servidor.get(site))
+    return out
+
+
+class Vagas:
+    """No máximo `por_servidor` sites do mesmo servidor ao mesmo tempo.
+
+    Um servidor que atende muitos sites da lista (SERVIDOR_GRANDE ou mais: é de uma plataforma de lojas) e
+    recusou RECUSAS_SEGUIDAS vezes seguidas (erro 403/429 ou conexão derrubada) está bloqueando o seu IP por
+    excesso de acessos: insistir não adianta e pode alongar o bloqueio. Os sites dele que faltam não são
+    abertos (entra devolve False). Não contam as recusas da Cloudflare e da Vercel: o mesmo endereço delas
+    atende sites de donos diferentes, e cada site recusa (ou não) por conta própria."""
+
+    RECUSA = ("http_403", "http_429", "erro: ConnectionError")
+    COMPARTILHADOS = {"Cloudflare", "Vercel"}
+
+    def __init__(self, servidor: dict[str, str], por_servidor: int = POR_SERVIDOR,
+                 seguidas: int = RECUSAS_SEGUIDAS, grande: int = SERVIDOR_GRANDE):
+        from collections import Counter
+
+        self.servidor, self.por_servidor, self.seguidas = servidor, max(1, por_servidor), seguidas
+        self.grandes = {ip for ip, n in Counter(servidor.values()).items() if n >= grande}
+        self.em_uso: Counter = Counter()
+        self.recusas: Counter = Counter()
+        self.nome: dict[str, str] = {}  # servidor → quem recusou (ex.: "Tray"), para o aviso
+        self.bloqueando: set[str] = set()
+        self._cond = threading.Condition()
+
+    def entra(self, site: str) -> bool:
+        """Espera a vez no servidor do site. False = o servidor está recusando tudo: não abra o site agora."""
+        ip = self.servidor.get(site)
+        if not ip:
+            return True
+        with self._cond:
+            while ip not in self.bloqueando and self.em_uso[ip] >= self.por_servidor:
+                self._cond.wait(1)
+            if ip in self.bloqueando:
+                return False
+            self.em_uso[ip] += 1
+            return True
+
+    def sai(self, site: str, r: SC.Result | None):
+        ip = self.servidor.get(site)
+        if not ip:
+            return
+        with self._cond:
+            self.em_uso[ip] -= 1
+            if r is not None:
+                quem = SC.quem_recusou(r)
+                if r.status.startswith(self.RECUSA) and quem not in self.COMPARTILHADOS:
+                    self.recusas[ip] += 1
+                    self.nome[ip] = quem or self.nome.get(ip, "")
+                    if self.recusas[ip] >= self.seguidas and ip in self.grandes:
+                        self.bloqueando.add(ip)
+                elif not r.status.startswith(("erro: navegador",)):
+                    self.recusas[ip] = 0
+            self._cond.notify_all()
+
+    def aviso(self, adiados: int) -> str:
+        quem = ", ".join(sorted({self.nome.get(ip) or f"servidor {ip}" for ip in self.bloqueando}))
+        return (f"  {adiados} {'site não foi aberto' if adiados == 1 else 'sites não foram abertos'} agora: o "
+                f"servidor deles ({quem}) recusou {self.seguidas} seguidas, o que costuma ser bloqueio do seu IP "
+                "por excesso de acessos (costuma passar sozinho depois de um tempo). Eles continuam na lista para a "
+                "próxima vez.")
+
+
+# ---------------------------------------------------------------------- sozinho: robô devagar + navegador
+
+class Gravador:
+    """Grava os resultados no .json aos poucos (a cada 10 sites ou 20 s) e, se a janela do programa for
+    fechada, na hora (ao_fechar). Um site lido de novo fica só com a leitura mais nova."""
+
+    def __init__(self, saida: str, nome: str = "navegador"):
+        self.saida, self.nome = saida, nome
+        self.res: dict[str, SC.Result] = {}
+        self._novos, self._quando = 0, time.monotonic()
+        self._trava = threading.RLock()
+        AF.guardar(nome, self.grava)
+
+    def add(self, r: SC.Result):
+        with self._trava:
+            self.res[r.site] = r
+            self._novos += 1
+            if self._novos >= 10 or time.monotonic() - self._quando >= 20:
+                self._grava()
+
+    def grava(self):
+        with self._trava:
+            self._grava()
+
+    def _grava(self):
+        if self.res:
+            SC.write_outputs(list(self.res.values()), self.saida, ("json",))
+        self._novos, self._quando = 0, time.monotonic()
+
+    def fim(self) -> list[SC.Result]:
+        self.grava()
+        AF.soltar(self.nome)
+        return list(self.res.values())
+
+
+def tentar_de_novo(sites: list[str], alvo: str = "todos", nicho: NichoMatcher | None = None,
+                   produto: Produto | None = None, produto_quando: str = "alvo", so_lojas: bool = True,
+                   fios: int = 8, ao_resultado=None, servidor: dict[str, str] | None = None) -> list[SC.Result]:
+    """O robô tenta de novo, devagar: um site por vez em cada servidor. Lê os que recusaram só naquela hora
+    (excesso de acessos, limite momentâneo), bem mais rápido que o navegador. Os sites de um servidor que
+    continua recusando tudo não são tentados (ver Vagas) e não entram no resultado."""
+    if not sites:
+        return []
+    servidor = servidores(sites) if servidor is None else servidor
+    fila = espalha(sites, servidor, fios)
+    vagas = Vagas(servidor, 1)
+    out: list[SC.Result] = []
+
+    def um(site: str) -> SC.Result:
+        if not vagas.entra(site):
+            return SC.Result(site=SC.normalize(site), status=ADIADO, alvo=alvo)
+        r = None
+        try:
+            r = SC.scan_site(site, alvo, so_lojas, nicho, SC.TIMEOUT, None, produto, produto_quando)
+        except Exception as e:  # nunca para por causa de um site
+            r = SC.Result(site=SC.normalize(site), status=f"erro: {type(e).__name__}", alvo=alvo)
+        finally:
+            vagas.sai(site, r)
+        return r
+
+    ex = concurrent.futures.ThreadPoolExecutor(fios, thread_name_prefix="robo")
+    try:
+        futs = [ex.submit(um, s) for s in fila]
+        for i, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+            r = fut.result()
+            if r.status == ADIADO:
+                continue
+            if r.status == "ok" and not r.observacao:
+                r.observacao = "lido pelo robô numa nova tentativa, mais devagar"
+            out.append(r)
+            if ao_resultado:
+                ao_resultado(i, len(fila), r)
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    return out
+
+
+def recuperar(sites: list[str], saida: str, alvo: str = "todos", nicho: NichoMatcher | None = None,
+              produto: Produto | None = None, produto_quando: str = "alvo", so_lojas: bool = True,
+              abas: int = ABAS_SOZINHO, canal: str | None = None, executavel: str | None = None,
+              ao_resultado=None, aviso=None) -> list[SC.Result]:
+    """Os sites que recusaram o robô, sem você precisar fazer nada:
+      1) o robô tenta de novo, devagar (lê os que só recusaram naquela hora);
+      2) os que continuam recusando abrem no navegador, que trabalha sozinho (não pede clique).
+    Grava em `saida`.json aos poucos. Devolve os resultados; os sites cuja verificação "não sou robô" não passou
+    sozinha ficam com status bloqueado_antibot (ver sites_para_clique)."""
+    falar = aviso or (lambda m: print(m, file=sys.stderr, flush=True))
+    if not sites:
+        return []
+    grav = Gravador(saida)
+
+    def recebe(i, n, r, etapa):
+        grav.add(r)
+        if ao_resultado:
+            ao_resultado(i, n, r, etapa)
+
+    try:
+        if len(sites) > 300:
+            falar(f"  Separando os {len(sites)} sites por servidor (para não abrir muitos do mesmo de uma vez)…")
+        servidor = servidores(sites)
+        falar(f"\n  1) O robô tenta de novo, devagar, os {len(sites)} sites…")
+        lidos = tentar_de_novo(sites, alvo, nicho, produto, produto_quando, so_lojas,
+                               ao_resultado=lambda i, n, r: recebe(i, n, r, "robô"), servidor=servidor)
+        resolvidos = {r.site for r in lidos if not r.status.startswith(SC.PARA_O_NAVEGADOR)}
+        falta = [s for s in sites if SC.normalize(s) not in resolvidos]
+        falar(f"\n  Robô: {sum(r.status == 'ok' for r in lidos)} lidos agora. Abrindo os outros {len(falta)} no "
+              "navegador…")
+        if falta and instalar():
+            reler(falta, alvo, nicho, produto, produto_quando, visivel=True, espera_humano=0, so_lojas=so_lojas,
+                  ao_resultado=lambda i, n, r: recebe(i, n, r, "navegador"), aviso=aviso, canal=canal,
+                  executavel=executavel, abas=abas, servidor=servidor)
+        elif falta:
+            falar("  Não consegui instalar o componente do navegador (Playwright): esses ficam para depois.")
+    finally:
+        res = grav.fim()
+    return res
+
+
+def sites_para_clique(linhas) -> list[str]:
+    """Sites que o navegador abriu e cuja verificação "não sou robô" não passou sozinha (ou ninguém clicou):
+    numa rodada com você clicando, eles abrem. `linhas`: resultados (Result) ou linhas de um .json/planilha."""
+    out = []
+    for r in linhas:
+        get = r.get if isinstance(r, dict) else (lambda k, _r=r: getattr(_r, k, ""))
+        obs = str(get("observacao") or "")
+        if str(get("status") or "").startswith("bloqueado_antibot") and obs.startswith("aberto no navegador") \
+                and ("pediu verificação" in obs or PEDIU_CLIQUE in obs):
+            out.append(str(get("site")))
+    return list(dict.fromkeys(out))
+
+
+def _linhas(caminho: str) -> list[dict]:
+    """Linhas de um .json do scraper ou de uma planilha .xlsx (só a aba Verificar manualmente, se houver)."""
+    p = Path(caminho)
+    if p.suffix.lower() == ".json":
+        return json.loads(p.read_text(encoding="utf-8"))
+    from openpyxl import load_workbook
+
+    wb = load_workbook(p, read_only=True)
+    abas = ["Verificar manualmente"] if "Verificar manualmente" in wb.sheetnames else wb.sheetnames
+    rows = []
+    for aba in abas:
+        it = wb[aba].iter_rows(values_only=True)
+        cab = [str(c or "") for c in next(it, [])]
+        rows += [dict(zip(cab, linha)) for linha in it]
+    return rows
 
 
 def sites_bloqueados(caminho: str) -> list[str]:
@@ -575,18 +915,7 @@ def sites_bloqueados(caminho: str) -> list[str]:
     p = Path(caminho)
     if p.suffix.lower() == ".txt":
         return SC.read_sites([str(p)])
-    if p.suffix.lower() == ".json":
-        rows = json.loads(p.read_text(encoding="utf-8"))
-    else:
-        from openpyxl import load_workbook
-
-        wb = load_workbook(p, read_only=True)
-        abas = ["Verificar manualmente"] if "Verificar manualmente" in wb.sheetnames else wb.sheetnames
-        rows = []
-        for aba in abas:
-            it = wb[aba].iter_rows(values_only=True)
-            cab = [str(c or "") for c in next(it, [])]
-            rows += [dict(zip(cab, linha)) for linha in it]
+    rows = _linhas(caminho)
     vistos, out = set(), []
     for r in rows:
         st = str(r.get("status") or "")
@@ -594,6 +923,34 @@ def sites_bloqueados(caminho: str) -> list[str]:
         if site.startswith("http") and st.startswith(BLOQUEIOS) and site not in vistos:
             vistos.add(site)
             out.append(site)
+    return out
+
+
+def pendentes(fontes: list, pasta: Path | None = None) -> dict:
+    """Para cada varredura (.json ou planilha), os sites que recusaram o robô e continuam sem leitura:
+    fonte → (para ler sozinho, para clicar). Sai o que já foi lido depois (pelo navegador ou por outra varredura
+    dos últimos 180 dias, em `pasta`, padrão resultados/). Para clicar: o navegador já abriu o site e a
+    verificação "não sou robô" não passou sozinha (lido sozinho de novo daria o mesmo)."""
+    from . import discover as D
+
+    por_fonte = {}
+    for f in fontes:
+        try:
+            por_fonte[f] = sites_bloqueados(str(f))
+        except Exception:  # arquivo aberto/corrompido: ignora
+            continue
+    hosts = {D.host(s) for sites in por_fonte.values() for s in sites}
+    melhor = D.classificados(hosts, pasta) if hosts else {}
+    out = {}
+    for f, sites in por_fonte.items():
+        ler, clicar = [], []
+        for s in sites:
+            r = melhor.get(D.host(s))
+            if r is not None and D._classificou(r):
+                continue
+            (clicar if r is not None and sites_para_clique([r]) else ler).append(s)
+        if ler or clicar:
+            out[f] = (ler, clicar)
     return out
 
 
@@ -640,12 +997,17 @@ def main(argv=None):
     ap.add_argument("--produto-quando", choices=("alvo", "todos"), default=None,
                     help="conferir o produto só nas lojas com o gateway-alvo ou em todas (padrão com --alvo todos)")
     ap.add_argument("--oculto", action="store_true", help="sem janela (sites que pedirem clique são pulados)")
+    ap.add_argument("--sozinho", action="store_true",
+                    help="sem pedir clique: o robô tenta de novo, devagar, e o navegador lê o resto sozinho "
+                         f"({ABAS_SOZINHO} abas)")
+    ap.add_argument("--clique", action="store_true",
+                    help="só os sites cuja verificação \"não sou robô\" não passou sozinha no navegador: você clica")
     ap.add_argument("--logar", action="store_true",
                     help="relê as lojas que só mostram selo e pausa para VOCÊ entrar na janela (confirma o gateway "
                          "logado, com os seus dados; o perfil guarda o login)")
     ap.add_argument("--espera", type=int, default=90, help="segundos esperando você clicar na verificação/login")
     ap.add_argument("--limite", type=int, help="no máximo N sites")
-    ap.add_argument("--abas", type=int, default=ABAS, help=f"sites abertos ao mesmo tempo (padrão {ABAS})")
+    ap.add_argument("--abas", type=int, help=f"sites abertos ao mesmo tempo (padrão {ABAS}; --sozinho: {ABAS_SOZINHO})")
     ap.add_argument("--canal", choices=("msedge", "chrome"), help="navegador (padrão: Edge, senão Chrome)")
     ap.add_argument("--executavel", help="caminho de outro navegador Chromium")
     ap.add_argument("--formatos", default="csv,xlsx,json")
@@ -656,7 +1018,12 @@ def main(argv=None):
     elif a.alvo not in S.GATEWAYS:
         ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)} ou todos")
     quando = a.produto_quando or ("todos" if todos else "alvo")
-    sites = sites_para_login(a.entrada) if a.logar else sites_bloqueados(a.entrada)
+    if a.logar:
+        sites = sites_para_login(a.entrada)
+    elif a.clique:
+        sites = sites_para_clique(_linhas(a.entrada))
+    else:
+        sites = sites_bloqueados(a.entrada)
     if a.limite:
         sites = sites[: a.limite]
     if not sites:
@@ -668,24 +1035,28 @@ def main(argv=None):
     produto = Produto(a.produto) if a.produto else None
     nicho = NichoMatcher.from_arg(a.nicho) if a.nicho else None
     print(f"Abrindo {len(sites)} sites no navegador…", file=sys.stderr)
-    feitos: list[SC.Result] = []
+    grav = None if a.sozinho else Gravador(a.saida)  # --sozinho: recuperar grava
 
-    def mostra(i, n, r):
-        feitos.append(r)
-        try:  # salva a cada site: fechar a janela (do navegador ou do programa) não perde o que já foi lido
-            SC.write_outputs(feitos, a.saida, ("json",))
-        except Exception:
-            pass
+    def mostra(i, n, r, etapa="navegador"):
+        if grav is not None:
+            grav.add(r)  # fechar a janela (do navegador ou do programa) não perde o que já foi lido
         marca = ""
         if r.usa_alvo != "nao":
             marca = f">> {a.alvo.upper()} {SC.ACHOU.get(r.usa_alvo, 'provável')} "
         if r.vende_produto in ("sim", "provavel"):
             marca += f"[vende {produto.nome}] "
         extra = f" | {r.gateways}" if r.gateways else ""
-        print(f"  [{i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
+        print(f"  [{etapa} {i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
 
-    res = reler(sites, a.alvo, nicho, produto, quando, visivel=not a.oculto, espera_humano=a.espera,
-                ao_resultado=mostra, canal=a.canal, executavel=a.executavel, abas=a.abas, logar=a.logar)
+    if a.sozinho:
+        res = recuperar(sites, a.saida, a.alvo, nicho, produto, quando, abas=a.abas or ABAS_SOZINHO, canal=a.canal,
+                        executavel=a.executavel, ao_resultado=mostra)
+    else:
+        try:
+            reler(sites, a.alvo, nicho, produto, quando, visivel=not a.oculto, espera_humano=a.espera,
+                  ao_resultado=mostra, canal=a.canal, executavel=a.executavel, abas=a.abas or ABAS, logar=a.logar)
+        finally:
+            res = grav.fim()
     SC.write_outputs(res, a.saida, tuple(x for x in a.formatos.split(",") if x))
     ok = sum(r.status == "ok" for r in res)
     print(f"\nLidos pelo navegador: {ok} de {len(res)}. Arquivos: {a.saida}.*", file=sys.stderr)

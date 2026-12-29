@@ -400,6 +400,24 @@ def platform_from_dns(session: requests.Session, host: str) -> list[str]:
     return sorted(set(found))
 
 
+def _quem_recusou(res: Result, r, html: str):
+    """Anota na observação quem recusou o robô: o serviço de proteção (Cloudflare, Vercel…) ou, sem ele, a
+    plataforma da loja (ex.: Tray, quando o servidor dela recusa)."""
+    servico, plataforma = S.protecao(getattr(r, "headers", None), html), res.plataforma.split("; ")[0]
+    quem = plataforma if plataforma and servico in S.SO_INTERMEDIARIO else (servico or plataforma)
+    if quem and not res.observacao:
+        res.observacao = f"recusou o robô ({quem})"
+
+
+_QUEM = re.compile(r"(?:robô\"?|também) \(([^()]+)\)")
+
+
+def quem_recusou(r) -> str:
+    """De quem é a recusa anotada na observação (do robô ou do navegador); senão, a plataforma da loja."""
+    m = _QUEM.search(getattr(r, "observacao", "") or "")
+    return m.group(1) if m else (getattr(r, "plataforma", "") or "").split("; ")[0]
+
+
 def _add(res: Result, field_name: str, values, limit: int = 5):
     cur = [v for v in getattr(res, field_name).split("; ") if v]
     for v in values:
@@ -1095,6 +1113,8 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
         return res
     if r.status_code >= 400 and not antibot:
         res.status = f"http_{r.status_code}"
+        if r.status_code in (401, 403, 429):
+            _quem_recusou(res, r, html)
         return res
     if not antibot and _e_xml(r, html):
         res.status, res.loja_virtual, res.paginas_lidas = "ok", "nao", 1
@@ -1107,6 +1127,7 @@ def _scan_site(f: Fetcher, site: str, alvo: str, so_lojas: bool, nicho: NichoMat
         res.nicho = nicho.match(url, res.titulo, res.descricao, text)
     if antibot:
         res.status = "bloqueado_antibot"
+        _quem_recusou(res, r, html)
         # título da tela de verificação: "WIN DISTRIBUIDORA - Verificando acesso..." → "WIN DISTRIBUIDORA"
         res.titulo = re.sub(r"(?i)\s*[-|–:]?\s*(?:verificando acesso|just a moment|attention required).*$", "",
                             res.titulo).strip()
@@ -1216,6 +1237,9 @@ def grava_json(caminho: str | Path, dados) -> None:
             pass
 
 
+_INVISIVEIS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")  # caracteres de controle: a planilha não aceita
+
+
 def linha_json(r: Result) -> dict:
     """A linha do .json: as colunas e, por último, o que uma varredura futura precisa para reaproveitar a
     leitura (data, se leu o site inteiro, nichos, a evidência de cada gateway, a busca por produto)."""
@@ -1255,7 +1279,7 @@ def write_outputs(results: list[Result], prefix: str, formatos: tuple[str, ...] 
             c.fill = PatternFill("solid", fgColor="1F3A5F")
         fills = {"sim": "D9F2E3", "instalado": "EDF7E1", "selo": "DDEBF7", "provavel": "FFF4CE"}
         for row in rows:
-            ws.append([row[k] for k in FIELDS])
+            ws.append([_INVISIVEIS.sub(" ", v) if isinstance(v, str) else v for v in (row[k] for k in FIELDS)])
             if row["usa_alvo"] in fills:
                 for c in ws[ws.max_row]:
                     c.fill = PatternFill("solid", fgColor=fills[row["usa_alvo"]])
@@ -1327,6 +1351,21 @@ MOTIVOS = (  # resumo das falhas na tela: (rótulo, começo do status)
 )
 
 
+def _de_quem(grupo: list, mostrar: int = 4) -> str:
+    """'Cloudflare 700 · Tray 400 · Vercel 120 · outros 30 · sem identificar 421'."""
+    from collections import Counter
+
+    conta = Counter(quem_recusou(r) or "" for r in grupo)
+    sem = conta.pop("", 0)
+    partes = [f"{q} {n}" for q, n in conta.most_common(mostrar)]
+    outros = sum(n for _, n in conta.most_common()[mostrar:])
+    if outros:
+        partes.append(f"outros {outros}")
+    if sem:
+        partes.append(f"sem identificar {sem}")
+    return " · ".join(partes)
+
+
 def resumo_falhas(results: list) -> list[str]:
     """Linhas para a tela: quantos sites não foram lidos e por quê."""
     falhas = [r for r in results if r.status != "ok"]
@@ -1334,10 +1373,12 @@ def resumo_falhas(results: list) -> list[str]:
         return []
     linhas, resto = [], len(falhas)
     for rotulo, comeco in MOTIVOS:
-        n = sum(r.status.startswith(comeco) for r in falhas)
-        if n:
-            linhas.append(f"  {n:>7} {rotulo}")
-            resto -= n
+        grupo = [r for r in falhas if r.status.startswith(comeco)]
+        if grupo:
+            linhas.append(f"  {len(grupo):>7} {rotulo}")
+            resto -= len(grupo)
+        if grupo and comeco == MOTIVOS[0][1] and any(quem_recusou(r) for r in grupo):
+            linhas.append(" " * 10 + _de_quem(grupo))  # de quem são as recusas (proteção do site ou plataforma)
     if resto:
         linhas.append(f"  {resto:>7} outros erros de conexão")
     return [f"  Não lidos: {len(falhas)} de {len(results)} sites"] + linhas
@@ -2087,7 +2128,7 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
         from . import navegador as NV
 
         tela.console.separa()
-        minutos = max(1, round(len(bloqueados) / (3.5 * max(1, a.navegador_abas))))  # ~3,5 sites/min por aba
+        minutos = max(1, round(len(bloqueados) / (3 * max(1, a.navegador_abas))))  # ~3 sites/min por aba
         tempo = f"{minutos} min" if minutos < 60 else f"{minutos // 60} h {minutos % 60:02d} min"
         print(f"\n\nAbrindo no navegador {len(bloqueados)} sites que recusaram o robô ou demoraram demais "
               f"({a.navegador_abas} por vez, ~{tempo}). Pode fechar a janela do navegador para parar: o que já "
@@ -2095,6 +2136,10 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
         if not a.navegador_oculto and a.navegador_espera > 0:
             print("  Se um site pedir \"Confirme que é humano\", clique na caixa na janela do navegador.\n"
                   "  Para pular um site, aperte Enter aqui.", file=sys.stderr, flush=True)
+        elif not a.navegador_oculto:
+            print("  O navegador trabalha sozinho: não precisa clicar em nada. Os sites que pedirem a verificação\n"
+                  "  \"não sou robô\" ficam separados (dá para clicar neles depois, se quiser).",
+                  file=sys.stderr, flush=True)
         if not NV.instalar():
             print("  Não consegui instalar o componente do navegador (Playwright). Esses sites ficam em "
                   "\"Verificar manualmente\".", file=sys.stderr)

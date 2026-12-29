@@ -24,7 +24,8 @@ monitor primeiro: as outras também são prospects.
        lojas (ex.: para filamento, `3d`): esses sites são verificados primeiro;
      - **por nicho** (suplementos, pet… ou suas palavras, ex.: `racao,petshop`);
      - **todas as lojas**;
-     - **reabrir no navegador** os sites que bloquearam o robô numa varredura anterior;
+     - **ler sozinho os sites que recusaram o robô** numa varredura anterior: o robô tenta de novo, devagar, e
+       o navegador lê o resto sem você clicar em nada (veja [Sites que não abrem](#sites-que-não-abrem));
    - **gateway**: só Enter = **todos** (a planilha sai com uma aba para cada gateway); ou digite o número ou o
      nome de um só (ex.: `REDE`, `cielo`, `pagbank`);
    - **de onde vêm as lojas**:
@@ -49,7 +50,8 @@ monitor primeiro: as outras também são prospects.
      varreduras anteriores são as da pasta `resultados`. Veja abaixo quando um site já lido é lido de novo.
      Digite **0** para não ler nenhum site novo: a planilha sai em segundos só com os já classificados (bom para
      refazer a planilha de uma busca que você já rodou);
-   - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
+   - se quer que o **navegador leia sozinho**, no fim, os sites que recusarem o robô (veja abaixo). Se algum
+     pedir a verificação "não sou robô", no fim o assistente pergunta se você quer clicar neles (é opcional).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`. Pode **rolar a janela para cima** para ver as lojas já
    achadas: enquanto você olha lá em cima, a janela não pula para baixo, as lojas novas esperam e a contagem
@@ -157,7 +159,7 @@ No fim de cada etapa, a tela mostra quantos sites não foram lidos e por quê:
 
 | Motivo na tela | O que o programa faz |
 |---|---|
-| **recusaram o robô** (verificação "não sou robô", erro 403/429) | abre no navegador, se você ligou essa opção (veja abaixo) |
+| **recusaram o robô** (verificação "não sou robô", erro 403/429) | abre no navegador, sozinho, se você ligou essa opção (veja abaixo). Embaixo, a tela diz de quem foi a recusa: `Cloudflare 700 · Tray 400 · Vercel 120 · sem identificar 421` (o serviço de proteção do site ou a plataforma da loja; a observação de cada site também diz) |
 | **fora do ar** (o endereço não existe, o servidor não responde, ex.: Cloudflare 523 ou 409, ou não há página inicial) | nada a fazer: nas próximas varreduras (por 6 meses), esses sites entram como fora do ar sem tentar de novo. Uma falha momentânea do DNS (internet caiu, roteador sobrecarregado) não conta como fora do ar |
 | **não responderam a tempo** / **erro no servidor** | 2ª tentativa, mais devagar; se continuar lento, o navegador tenta |
 | **certificado de segurança com problema** | usa os certificados do Windows, os mesmos do Edge/Chrome; se ainda falhar, tenta o endereço sem `https` |
@@ -174,24 +176,50 @@ As etapas, nesta ordem:
    Com o navegador ligado, quem recusou o robô vai direto para o navegador. Insistir com o robô quase nunca
    adianta: num teste com 400 sites da lista do iPhone, a 2ª tentativa com o robô não recuperou nenhum.
 3. **Navegador (opcional).** Os que recusaram o robô ou continuaram lentos abrem no **Edge ou Chrome do seu
-   computador**:
-   - uma janela abre e visita os sites sozinha, **4 ao mesmo tempo**, cada um numa aba (página inicial, 1 de
-     pagamento e 1 de produto). Num teste com sites de exemplo, 11 sites levaram 19 segundos com 4 abas e
-     69 com uma só. Para parar, feche a janela do navegador: o que já foi lido fica salvo;
+   computador**, que trabalha **sozinho**:
+   - uma janela abre e lê os sites, **6 ao mesmo tempo** (no assistente), cada um numa aba: página inicial, 1 de
+     pagamento e 1 de produto. Você **não precisa clicar em nada** e pode minimizar a janela. Para parar,
+     feche a janela do navegador: o que já foi lido fica salvo;
    - a análise é a mesma do robô, inclusive o que o site só mostra depois de rodar o JavaScript;
-   - muitas verificações "não sou robô" terminam sozinhas no navegador. Se um site pedir **"Confirme que é
-     humano"**, o programa apita, mostra a aba dele e **você clica na caixa**. As outras abas continuam
-     trabalhando. Para pular um site, aperte Enter na tela do programa. Se você não responder duas vezes, ele
-     para de pedir e pula os próximos;
+   - não abre ao mesmo tempo várias lojas do **mesmo servidor** (no máximo 2). Tray, Nuvemshop e Shopify atendem
+     milhares de lojas em poucos endereços (numa amostra, 109 de 150 lojas Tray estavam no mesmo endereço), e o
+     servidor recusa quem abre muitas de uma vez. Se o servidor de muitas lojas recusar **6 seguidas**, é
+     bloqueio do seu IP por excesso de acessos: as lojas dele que faltam ficam para a próxima vez (insistir só
+     alonga o bloqueio), e a tela avisa;
+   - quando o site mostra "Verificando acesso…", o programa espera a verificação do próprio site (até 15 s).
+     Se ela não passa sozinha, o site fica separado e o programa segue com os outros. **No fim**, o assistente
+     diz quantos são e pergunta se você quer clicar neles: a janela traz um por vez para a frente, **você clica
+     na caixa** e o programa passa sozinho para o próximo (3 abas preparando os seguintes, ~10 s por site). É
+     opcional. Para pular um site, aperte Enter na tela do programa; se você não responder duas vezes, ele para
+     de pedir;
    - na primeira vez, o programa instala o componente Playwright (~40 MB). Ele usa o Edge/Chrome que você já tem,
      com um perfil separado em `dados\navegador`, sem misturar com suas senhas, abas ou histórico.
 
-O que o programa **não faz**: disfarçar o robô, resolver CAPTCHA sozinho, usar serviço de quebra de CAPTCHA ou
-trocar de IP para enganar o site. O navegador se apresenta como "controlado por software de teste". Alguns
-sites recusam até assim e continuam em **Verificar manualmente**. Nesse caso, abra o site no seu navegador normal.
+   Num teste com 45 sites que recusaram o robô, o navegador leu 12 sozinho e 11 pediram o clique; os outros
+   continuaram recusando ou estavam fora do ar. O teste foi feito num servidor de nuvem, que os sites recusam
+   mais que um computador de casa. Numa segunda rodada, mais 4 abriram (3 lojas Tray que antes recusavam).
 
-Para reabrir os bloqueados de uma varredura que já terminou, escolha **"Reabrir no navegador…"** na primeira
-pergunta do assistente. Funciona também com a planilha de exemplo `resultados/prospeccao_todos_gateways.xlsx`.
+O que o programa **não faz**: disfarçar o robô, clicar no "não sou robô" por você, resolver CAPTCHA, usar serviço
+de quebra de CAPTCHA ou trocar de IP para enganar o site. O navegador se apresenta como "controlado por software
+de teste". Alguns sites recusam até assim. Nesse caso, abra o site no seu navegador normal.
+
+**Varredura que já terminou** (ex.: 1641 sites recusaram o robô e você não respondeu "s" ao navegador): escolha
+**"Ler sozinho (robô devagar + navegador) os sites que recusaram o robô…"** na primeira pergunta do assistente e
+depois a varredura. O assistente:
+
+1. conta só os sites que continuam sem leitura (sai o que já foi lido depois, por outra varredura ou pelo
+   navegador) e mostra à parte os que só abrem com o seu clique;
+2. usa a mesma busca da varredura (gateway, produto), guardada em `busca.json` na pasta dela. Nas varreduras de
+   antes desta versão, deduz o gateway e o produto das leituras e só pede para você confirmar;
+3. faz o robô tentar de novo, devagar, um site por vez em cada servidor (alguns só recusaram por excesso de
+   acessos naquela hora);
+4. abre no navegador, sozinho, 6 de cada vez, os que continuam recusando (~10 sites por minuto: 1641 sites
+   levam quase 3 horas; pode deixar rodando com a janela minimizada);
+5. refaz a planilha da própria varredura com o que foi lido. No fim, pergunta se você quer clicar nos que
+   pediram a verificação (opcional).
+
+Rodar de novo outro dia continua de onde parou: os sites já lidos não voltam, e os que pedem o clique só abrem
+na rodada de cliques. Funciona também com a planilha de exemplo `resultados/prospeccao_todos_gateways.xlsx`.
 
 ## A planilha
 
@@ -335,8 +363,8 @@ instalados: aparecem como "provável" quando a lista de formas ativas mostra que
 ## Bom saber
 
 - **Lojas Wbuy** (ex.: windistribuidora.com) mostram a qualquer robô a tela "Verificando acesso à loja…". Com o
-  navegador ligado, você clica na verificação e o programa lê a loja. Sem ele, elas vão para **Verificar
-  manualmente**. As plataformas com integração nativa com a Rede (Wbuy, Tray, iSET, Webstore, Fastcommerce) vêm
+  navegador ligado, elas ficam para a rodada de cliques no fim: você clica na verificação e o programa lê a
+  loja. Sem isso, elas vão para **Verificar manualmente**. As plataformas com integração nativa com a Rede (Wbuy, Tray, iSET, Webstore, Fastcommerce) vêm
   primeiro nessa aba.
 - Adquirentes como Rede, Cielo e Getnet são minoria nas lojas virtuais: a maioria usa intermediadores (Mercado
   Pago, PagBank, Pagar.me, Vindi…). Para achar mais lojas com um adquirente, verifique **mais sites** (opção
@@ -401,6 +429,10 @@ python -m prospector.navegador resultados/prospeccao_todos_gateways.xlsx -o resu
 ```
 
 ```bash
+python -m prospector.navegador resultados/x/varredura.json --sozinho --alvo Getnet --produto perfume -o resultados/x/navegador_1
+```
+
+```bash
 python -m prospector.compilar resultados/varredura.json -o resultados/planilha.xlsx --nicho suplementos
 ```
 
@@ -413,11 +445,14 @@ python tests/test_deteccao.py
 - **`scraper`**: `--alvo` (padrão `todos`; ou um gateway, ex.: `Rede`), `--nicho`, `--produto`,
   `--produto-quando alvo|todos`, `--so-lojas`, `--so-alvo`, `--so-nicho`, `-w` (processos), `--timeout`,
   `--formatos csv,xlsx,json`, `--sem-repetir` (sem 2ª tentativa), `--navegador`, `--navegador-oculto`,
-  `--navegador-espera 90`, `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado),
+  `--navegador-espera 90` (`0` = sozinho, sem pedir clique; o assistente usa assim), `--navegador-abas 4`,
+  `--proxy http://usuario:senha@host:porta` (proxy próprio/contratado),
   `--reaproveitar [DIAS]` (sites já classificados nas varreduras dos últimos DIAS dias, padrão 180, das pastas
   de `resultados/` entram na saída sem ler de novo; o assistente faz isso sempre).
 - **`navegador`**: reabre os bloqueados de um `.json`, de uma planilha (aba "Verificar manualmente") ou de uma
-  lista `.txt`; `--alvo`, `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
+  lista `.txt`; `--sozinho` (o robô tenta de novo, devagar, e o navegador lê o resto sem pedir clique, 6 abas),
+  `--clique` (só os que pediram a verificação "não sou robô": você clica), `--alvo`, `--oculto`, `--espera`
+  (`0` = não pede clique), `--abas`, `--limite`, `--canal msedge|chrome`, `--produto`.
 - **`compilar`**: sem `--alvo`, cria o Resumo e uma aba para cada gateway; com `--alvo Rede`, as abas
   "Rede - …"; `--nicho` separa "do nicho" e "outros nichos"; `--produto` separa quem vende o produto (com
   `--alvo`, a aba do gateway continua com todas as lojas dele, as do produto primeiro);

@@ -89,6 +89,9 @@ def _still_valid(row: dict, alvo: str) -> bool:
     return any(not S.REDE_FALSE_POSITIVE.search(p.split(" @ ")[0]) for p in parts)
 
 
+_INVISIVEIS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")  # caracteres de controle: a planilha não aceita
+
+
 def _conserta(t: str) -> str:
     """Acentos trocados de leituras antigas: "PreÃ§o" → "Preço"."""
     if t and re.search("Ã[\u0080-\u00bf\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u2013\u2014\u2018-\u201e\u2020-\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]", t):
@@ -120,6 +123,9 @@ def load(paths: list[str]) -> list[dict]:
     chave_do_site: dict[str, str] = {}  # endereço lido → chave da linha que ele gerou
     for p in paths:
         for r in json.loads(Path(p).read_text(encoding="utf-8")):
+            for k, v in r.items():  # ex.: um caractere invisível na descrição do site derrubava a planilha
+                if isinstance(v, str) and _INVISIVEIS.search(v):
+                    r[k] = _INVISIVEIS.sub(" ", v)
             r["site"] = re.sub(r":(?:443|80)(?=/|$)", "", r["site"])  # https://loja.com.br:443/ = https://loja.com.br/
             r["titulo"] = re.sub(r"(?i)\s*[-|–:]?\s*(?:verificando acesso|just a moment|attention required).*$", "",
                                  _conserta(r.get("titulo") or "")).strip()
@@ -322,13 +328,15 @@ def _legenda_comum(alvo: str, nicho: str | None, plats: list[str]) -> list[tuple
          "bloqueado_robots = o site não permite robôs (robots.txt). erro = falha de conexão ou de certificado."),
         ("observacao",
          "Como o site foi lido: \"lido na 2ª tentativa\" (mais devagar), \"lido pelo navegador\" (aberto no Edge/"
-         "Chrome), \"depois da sua verificação\" (você clicou no \"não sou robô\"), ou por que não foi lido."),
+         "Chrome), \"depois da sua verificação\" (você clicou no \"não sou robô\"), ou por que não foi lido, com "
+         "quem recusou entre parênteses: \"recusou o robô (Cloudflare)\", \"o site recusou também (Tray)\"."),
         ("Aba \"Verificar manualmente\"",
          "Sites que recusaram o robô, e também o navegador quando ele foi usado (ex.: lojas Wbuy mostram "
          "\"Verificando acesso…\"). "
-         "Para lê-los: no assistente (INICIAR.bat), escolha \"Reabrir no navegador\" — o Edge/Chrome visita cada "
-         "site e você só clica quando pedirem \"não sou robô\". Ou clique no site, role até o rodapé e veja as "
-         "formas de pagamento. Vêm primeiro as lojas das plataformas "
+         "Para lê-los: no assistente (INICIAR.bat), escolha \"Ler sozinho … os sites que recusaram o robô\" — o "
+         "robô tenta de novo, devagar, e o Edge/Chrome lê o resto sozinho; no fim, se quiser, você clica nos que "
+         "pedirem \"não sou robô\". Ou clique no site, role até o rodapé e veja as formas de pagamento. Vêm "
+         "primeiro as lojas das plataformas "
          + (f"{', '.join(plats)}" if todos else f"com integração nativa com a {alvo} ({', '.join(plats)})")
          + (f" e os sites do nicho {nicho}." if nicho else ".")),
         ("Aba \"Gateway identificado\"",

@@ -6,6 +6,7 @@ Rode com dois cliques em INICIAR.bat (Windows) ou:  python iniciar.py
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import sys
 import textwrap
@@ -130,10 +131,11 @@ def pedir_nomes_de_site(produto: Produto) -> str:
     return ", ".join(produto.nomes_site)
 
 
-def escolher_gateway() -> str:
+def escolher_gateway(padrao: str = "todos") -> str:
     opcoes = [TODOS_GW] + list(S.GATEWAYS)
-    alvo = escolher("Qual gateway/adquirente? Enter = todos. Ou digite o número ou o nome (ex.: Rede, Cielo, "
-                    "Getnet, Stone)", opcoes, padrao=1, por_nome=True,
+    i = opcoes.index(padrao) + 1 if padrao in opcoes else 1
+    alvo = escolher(f"Qual gateway/adquirente? Enter = {'todos' if i == 1 else padrao}. Ou digite o número ou o "
+                    "nome (ex.: Rede, Cielo, Getnet, Stone)", opcoes, padrao=i, por_nome=True,
                     sinonimos={s: TODOS_GW for s in SINONIMOS_TODOS})
     return "todos" if alvo == TODOS_GW else alvo
 
@@ -283,56 +285,216 @@ def _fila_da_busca_ampla(fila: list[str], promissores: set, no_nome: str, quem: 
     return textwrap.wrap(texto, width=110, initial_indent="  ", subsequent_indent="  ")
 
 
-def reabrir_bloqueados():
-    """Abre no navegador os sites que bloquearam o robô numa varredura anterior e refaz a planilha."""
+BUSCA = "busca.json"  # as escolhas da busca, na pasta da varredura (o modo de recuperar os recusados usa)
+CLIQUES_POR_MINUTO = 6  # sites por minuto com você clicando na verificação "não sou robô"
+NAVEGADOR_POR_MINUTO = 10  # sites por minuto no navegador sozinho (6 abas), com o robô tentando antes
+
+
+def _salvar_busca(pasta: Path, alvo: str, produto: Produto | None, nicho: str | None, nomes_site: str,
+                  args_planilha: list[str]):
+    """Guarda as escolhas da busca na pasta da varredura: depois, os sites que recusaram o robô são lidos com a
+    mesma busca e a mesma planilha é refeita (ver recuperar_recusados)."""
+    i = args_planilha.index("-o")
+    busca = {"alvo": alvo, "produto": produto.texto if produto else "", "nicho": nicho or "",
+             "nomes_site": nomes_site, "planilha": Path(args_planilha[i + 1]).name, "opcoes": args_planilha[i + 2:]}
+    try:
+        (pasta / BUSCA).write_text(json.dumps(busca, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _busca_da_pasta(pasta: Path) -> dict:
+    """As escolhas da busca que gerou a pasta: o busca.json ou, numa varredura de antes dele, o que dá para
+    deduzir das leituras (o gateway e o produto, com "deduzida": True)."""
+    try:
+        busca = json.loads((pasta / BUSCA).read_text(encoding="utf-8"))
+        if isinstance(busca, dict) and busca.get("planilha") and isinstance(busca.get("opcoes"), list):
+            return busca
+    except (OSError, ValueError):
+        pass
+    try:
+        linhas = [r for r in json.loads((pasta / "varredura.json").read_text(encoding="utf-8")) if isinstance(r, dict)]
+    except (OSError, ValueError, TypeError):
+        return {}
+    from collections import Counter
+
+    alvos = Counter(str(r.get("alvo") or "") for r in linhas)
+    alvo = next((a for a, _ in alvos.most_common() if a == "todos" or a in S.GATEWAYS), "")
+    produto = ""
+    for txt, _ in Counter(k for r in linhas for k in (r.get("produtos_conferidos") or {})).most_common():
+        try:
+            if pasta.name.startswith(_slug(Produto(txt).nome) + "_"):  # a pasta tem o nome do produto
+                produto = txt
+                break
+        except ValueError:
+            continue
+    return {"alvo": alvo, "produto": produto, "deduzida": True}
+
+
+def _na_ordem_da_fila(sites: list[str], pasta: Path) -> list[str]:
+    """Na ordem da fila da varredura (sites.txt: os mais promissores primeiro)."""
+    try:
+        fila = (pasta / "sites.txt").read_text(encoding="utf-8").split()
+    except OSError:
+        return list(sites)
+    pos: dict[str, int] = {}
+    for i, s in enumerate(fila):
+        pos.setdefault(discover.host(s), i)
+    return sorted(sites, key=lambda s: pos.get(discover.host(s), len(pos)))
+
+
+def _com_json(args_planilha: list[str], *jsons) -> list[str]:
+    """Os argumentos da planilha com mais .json no fim da lista de arquivos (o mais à direita vale)."""
+    i = args_planilha.index("-o")
+    return args_planilha[:i] + [str(j) for j in jsons] + args_planilha[i:]
+
+
+def _montar_planilha(args_planilha: list[str]) -> Path:
+    return compilar.main(AF._args_validos(args_planilha) or args_planilha)  # sem os .json que não chegaram a existir
+
+
+def _mostra_navegador(alvo: str, produto: Produto | None):
+    """Uma linha por site lido pelo robô de novo, pelo navegador ou com o seu clique."""
+    def mostra(i: int, n: int, r, etapa: str = "navegador"):
+        marca = ""
+        if alvo != "todos" and r.usa_alvo != "nao":
+            marca = f">> {alvo.upper()} {scraper.ACHOU.get(r.usa_alvo, 'provável')} "
+        if produto is not None and r.vende_produto in ("sim", "provavel"):
+            marca += f"[vende {produto.nome}] "
+        extra = f" | {r.gateways}" if r.gateways else (f" | {r.observacao}" if r.status != "ok" and r.observacao else "")
+        print(f"  [{etapa} {i}/{n}] {marca}{r.status:<18} {r.site}{extra}", flush=True)
+    return mostra
+
+
+def rodada_de_cliques(jsons: list, alvo: str, nicho, produto: Produto | None, quando: str, pasta: Path,
+                      ja_sabidos: list[str] = (), args_planilha: list[str] | None = None) -> Path | None:
+    """Os sites cuja verificação "não sou robô" não passou sozinha no navegador: oferece abrir de novo para VOCÊ
+    clicar na caixa de cada um (opcional; o programa passa sozinho para o próximo). Devolve o .json com o que
+    foi lido, ou None. O programa nunca clica no lugar de você."""
     from prospector import navegador as NV
 
-    print("\nProcurando varreduras anteriores…")
-    fontes = sorted((PASTA / "resultados").glob("*/varredura.json"), key=lambda p: -p.stat().st_mtime)
-    fontes += sorted((PASTA / "resultados").glob("*.xlsx"))
-    opcoes: list[tuple[str, Path, int]] = []
-    for f in fontes:
+    ultimo: dict[str, dict] = {}
+    for j in jsons:
         try:
-            n = len(NV.sites_bloqueados(str(f)))
-        except Exception:
+            for r in json.loads(Path(j).read_text(encoding="utf-8")):
+                ultimo[r["site"]] = r  # o arquivo mais à direita vale
+        except (OSError, ValueError, KeyError, TypeError):
             continue
-        if n:
-            nome = f.parent.name if f.suffix == ".json" else f.name
-            opcoes.append((f"{nome}: {n} sites bloqueados", f, n))
+    sites = _na_ordem_da_fila(list(dict.fromkeys(list(ja_sabidos) + NV.sites_para_clique(ultimo.values()))), pasta)
+    if not sites:
+        return None
+    um = len(sites) == 1
+    print(f"\n{len(sites)} {'site pediu' if um else 'sites pediram'} a verificação \"não sou robô\" e ela não passou "
+          "sozinha.")
+    print("Se quiser, eu abro esses sites de novo, 3 de cada vez: você só clica na caixa de cada um (\"Confirme que")
+    print("é humano\") e o programa passa sozinho para o próximo. É opcional: sem isso, eles continuam na lista")
+    print("para a próxima vez. Se você sair de perto, depois de 2 sites sem clique eu paro de pedir.")
+    if not sim_nao(f"Abrir {'esse site' if um else 'esses sites'} para você clicar? "
+                   f"(~{_tempo(len(sites), CLIQUES_POR_MINUTO)})", False):
+        return None
+    if not um:
+        quantos = perguntar(f"Quantos dos {len(sites)}? (os mais promissores primeiro)", str(len(sites)))
+        if quantos.isdigit() and int(quantos) > 0:
+            sites = sites[: int(quantos)]
+    if not NV.instalar():
+        print("Não consegui instalar o componente do navegador (Playwright). Pulei esta parte.")
+        return None
+    saida = pasta / f"navegador_cliques_{datetime.datetime.now():%Y%m%d_%H%M%S}"
+    if args_planilha:  # fechar a janela do programa no meio: a planilha já sai com o que você liberou
+        AF.planilha(_com_json(args_planilha, str(saida) + ".json"))
+    print("\nQuando a janela trouxer um site para a frente, clique na caixa. Enter aqui = pular o site.\n")
+    grav = NV.Gravador(str(saida))
+    mostra = _mostra_navegador(alvo, produto)
+    try:
+        NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=90, abas=3,
+                 ao_resultado=lambda i, n, r: (grav.add(r), mostra(i, n, r, "clique")))
+    except NV.SemNavegador as e:
+        print(f"  Navegador indisponível: {e}")
+    finally:
+        res = grav.fim()
+    print(f"\n  Com o seu clique: {sum(r.status == 'ok' for r in res)} de {len(res)} lidos.")
+    return Path(str(saida) + ".json") if res else None
+
+
+def recuperar_recusados():
+    """Os sites que recusaram o robô numa varredura anterior, sem você conferir um por um: o robô tenta de novo,
+    devagar, e os que continuam recusando abrem no navegador, que lê sozinho (sem pedir clique). A planilha da
+    varredura é refeita com eles. No fim, se quiser, você clica nos que pediram a verificação "não sou robô"."""
+    from prospector import navegador as NV
+
+    print("\nProcurando varreduras com sites que recusaram o robô…")
+    fontes = sorted((PASTA / "resultados").glob("*/varredura.json"), key=lambda p: -p.stat().st_mtime)
+    fontes += sorted((PASTA / "resultados").glob("*.xlsx"))  # planilhas de versões antigas
+    pend = NV.pendentes(fontes, PASTA / "resultados")
+    opcoes: list[tuple[str, Path]] = []
+    for f, (ler, clicar) in pend.items():
+        nome = f.parent.name if f.suffix == ".json" else f.name
+        txt = f"{nome}: {len(ler)} {'site' if len(ler) == 1 else 'sites'} para ler"
+        if clicar:
+            txt += f" (+{len(clicar)} que só abrem com o seu clique)"
+        opcoes.append((txt, f))
     if not opcoes:
-        print("Nenhuma varredura anterior com sites bloqueados.")
+        print("Nenhuma varredura com sites que recusaram o robô e ainda não foram lidos.")
         return
     escolha = escolher("Qual varredura?", [o[0] for o in opcoes])
-    _, fonte, n = next(o for o in opcoes if o[0] == escolha)
-    alvo = escolher_gateway()
-    txt = perguntar("\nProduto para conferir (ex.: monitor). Só Enter = nenhum")
-    produto = Produto(txt) if txt.strip() else None
-    limite = perguntar(f"Quantos dos {n} sites abrir? (~{_tempo(n, 15)} se nenhum pedir verificação)", str(n))
-    print("\nUma janela do navegador vai abrir e visitar os sites sozinha, 4 de cada vez (um em cada aba).")
-    print("Se algum pedir \"Confirme que é humano\", clique na caixa dentro da janela.")
-    print("Para pular um site, aperte Enter aqui. Pode fechar a janela (do navegador ou esta) quando quiser:")
-    print("o que já foi lido fica salvo e a planilha abre sozinha.\n")
-    if not NV.instalar():
-        print("Não consegui instalar o componente do navegador (Playwright). Verifique a internet.")
-        return
-    data = f"{datetime.date.today():%Y%m%d}"
-    pasta = fonte.parent if fonte.suffix == ".json" else PASTA / "resultados" / f"bloqueados_{data}"
+    fonte = next(f for txt, f in opcoes if txt == escolha)
+    ler, clicar = pend[fonte]
+    data = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
+    pasta = fonte.parent if fonte.suffix == ".json" else PASTA / "resultados" / f"bloqueados_{data[:8]}"
     pasta.mkdir(parents=True, exist_ok=True)
+    busca = _busca_da_pasta(pasta) if fonte.suffix == ".json" else {}
+
+    if busca.get("opcoes"):  # a mesma busca da varredura: nada a perguntar
+        alvo, nicho = busca.get("alvo") or "todos", busca.get("nicho") or None
+        produto = Produto(busca["produto"]) if busca.get("produto") else None
+        if produto and busca.get("nomes_site"):
+            produto.usar_nomes_de_site(busca["nomes_site"])
+        print(f"\nMesma busca da varredura: gateway {'todos' if alvo == 'todos' else alvo}"
+              + (f", produto {produto.nome}" if produto else "") + (f", nicho {nicho}" if nicho else "") + ".")
+        planilha = pasta / busca["planilha"]
+        opcoes_pl = list(busca["opcoes"])
+    else:
+        alvo = escolher_gateway(busca.get("alvo") or "todos")
+        dica = "Digite - para nenhum" if busca.get("produto") else "Só Enter = nenhum"
+        txt = perguntar(f"\nProduto para conferir (ex.: monitor). {dica}", busca.get("produto", ""))
+        produto = Produto(txt) if txt.strip() and txt.strip() != "-" else None
+        nicho = None
+        sobre = _slug(produto.nome if produto else pasta.name)
+        planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
+        opcoes_pl = ["--alvo", alvo] + (["--produto", produto.texto] if produto else [])
+    quando = "todos" if alvo == "todos" else "alvo"
+
+    sites = _na_ordem_da_fila(ler, pasta)
+    if sites:
+        limite = perguntar(f"\nQuantos dos {len(sites)} sites? (os mais promissores primeiro; "
+                           f"~{_tempo(len(sites), NAVEGADOR_POR_MINUTO)} para todos)", str(len(sites)))
+        if limite.isdigit() and int(limite) > 0:
+            sites = sites[: int(limite)]
+        print("\nVou fazer sozinho, sem você precisar clicar em nada:")
+        print("  1) o robô tenta de novo, devagar (alguns sites só recusaram por excesso de acessos naquela hora);")
+        print("  2) os que continuarem recusando abrem numa janela do navegador (Edge ou Chrome), 6 de cada vez.")
+        print("Pode minimizar a janela do navegador e deixar trabalhando. Pode fechar (o navegador ou esta janela)")
+        print("quando quiser: o que já foi lido fica salvo e a planilha abre sozinha.\n")
     saida = pasta / f"navegador_{data}"
-    args = [str(fonte), "-o", str(saida), "--alvo", alvo, "--formatos", "json"]
-    if limite.isdigit() and int(limite) > 0:
-        args += ["--limite", limite]
-    if produto:
-        args += ["--produto", produto.texto, "--produto-quando", "todos" if alvo == "todos" else "alvo"]
-    jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(saida) + ".json"]
-    sobre = _slug(produto.nome if produto else pasta.name)
-    planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
-    pl_args = jsons + ["-o", str(planilha), "--alvo", alvo]
-    if produto:
-        pl_args += ["--produto", produto.texto]
+    anteriores = sorted((j for j in pasta.glob("navegador_*.json") if j != Path(str(saida) + ".json")),
+                        key=lambda j: j.stat().st_mtime)
+    jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(j) for j in anteriores]
+    pl_args = jsons + [str(saida) + ".json", "-o", str(planilha)] + opcoes_pl
     AF.planilha(pl_args)  # se você fechar a janela no meio: salva e abre a planilha com o que já foi lido
-    NV.main(args)
-    planilha = compilar.main(pl_args)
+    nicho_m = NichoMatcher.from_arg(nicho) if nicho else None
+    if sites:
+        res = NV.recuperar(sites, str(saida), alvo, nicho_m, produto, quando, abas=NV.ABAS_SOZINHO,
+                           ao_resultado=_mostra_navegador(alvo, produto))
+        lidos = sum(r.status == "ok" for r in res)
+        clique = len(NV.sites_para_clique(res))
+        print(f"\n  Lidos agora: {lidos} de {len(sites)}"
+              + (f"; {clique} pediram a verificação \"não sou robô\"" if clique else "")
+              + f"; {len(sites) - lidos - clique} continuam sem leitura (ficam para a próxima vez).")
+    planilha = _montar_planilha(pl_args)
+    extra = rodada_de_cliques([str(fonte)] + [str(j) for j in anteriores] + [str(saida) + ".json"], alvo, nicho_m,
+                              produto, quando, pasta, clicar, pl_args)
+    if extra:
+        planilha = _montar_planilha(_com_json(pl_args, extra))
     print(f"\nPRONTO! Planilha: {planilha}")
     abrir(planilha)
     AF.concluido()
@@ -400,7 +562,7 @@ def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str, arg
         try:
             scraper.write_outputs(parciais, str(saida), ("json",))
             if args_planilha:  # se fechar a janela do programa agora: a planilha final já inclui o login
-                AF.planilha([args_planilha[0], str(saida) + ".json"] + args_planilha[1:])
+                AF.planilha(_com_json(args_planilha, str(saida) + ".json"))
         except Exception:
             pass
         if alvo == "todos":  # sem gateway-alvo: vale o que a loja mostrou de mais forte
@@ -444,11 +606,11 @@ def main():
         "Por PRODUTO: você digita o que a loja vende (ex.: monitor)",
         "Por NICHO (suplementos, pet, moda…)",
         "Todas as lojas (qualquer nicho)",
-        "Reabrir no navegador os sites que bloquearam o robô numa varredura anterior",
+        "Ler sozinho (robô devagar + navegador) os sites que recusaram o robô numa varredura anterior",
     ]
     modo = escolher("Como você quer procurar as lojas?", modos)
     if modo == modos[3]:
-        reabrir_bloqueados()
+        recuperar_recusados()
         return
     produto: Produto | None = None
     nicho: str | None = None
@@ -573,9 +735,10 @@ def main():
 
     # 4) Sites que bloqueiam o robô
     print("\nAlguns sites recusam robôs. No fim da varredura, os que demoraram são lidos de novo, mais devagar,")
-    print("e os que recusaram podem ser abertos no seu navegador (Edge ou Chrome): uma janela abre e visita")
-    print("os sites sozinha, 4 de cada vez; se algum pedir \"Confirme que é humano\", você clica na caixa.")
-    usar_navegador = sim_nao("Abrir esses sites no navegador no fim?", True)
+    print("e os que recusaram abrem no seu navegador (Edge ou Chrome): uma janela lê esses sites SOZINHA, 6 de")
+    print("cada vez, sem você clicar em nada. Os que pedirem a verificação \"não sou robô\" ficam separados, e no")
+    print("fim eu pergunto se você quer clicar neles (é opcional).")
+    usar_navegador = sim_nao("Abrir no navegador, no fim, os sites que recusarem o robô?", True)
 
     # 5) Varredura (a planilha é refeita a cada 500 sites; pode abrir quando quiser)
     planilha = pasta / f"prospeccao_{nome}_{alvo_slug}.xlsx"
@@ -587,6 +750,7 @@ def main():
         args_planilha += ["--produto", produto.texto]
     if nomes_site:
         args_planilha += ["--nomes-site", nomes_site]
+    _salvar_busca(pasta, alvo, produto, nicho, nomes_site, args_planilha)
 
     def atualizar_planilha():
         try:
@@ -606,21 +770,31 @@ def main():
         args += ["--nicho", nicho]
     if produto:
         args += ["--produto", produto.texto]
-    if usar_navegador:
-        args += ["--navegador"]
+    if usar_navegador:  # sozinho: sem pedir clique (a rodada de cliques, opcional, fica para o fim)
+        from prospector import navegador as NV
+
+        args += ["--navegador", "--navegador-espera", "0", "--navegador-abas", str(NV.ABAS_SOZINHO)]
     scraper.main(args, ao_salvar=atualizar_planilha, anteriores=reuso + conferir)
 
     # 6) Planilha final
     print()
     planilha = compilar.main(args_planilha)
 
-    # 7) Confirmar logado as lojas que só mostram selo (você entra com os seus dados na janela)
+    # 7) Os sites que pediram a verificação "não sou robô" no navegador: você clica neles, se quiser
     quando = "todos" if todos else "alvo"
-    extra = passe_de_login(Path(str(bruto) + ".json"), alvo, NichoMatcher.from_arg(nicho) if nicho else None,
-                           produto, quando, args_planilha)
+    nicho_m = NichoMatcher.from_arg(nicho) if nicho else None
+    if usar_navegador:
+        cliques = rodada_de_cliques([args_planilha[0]], alvo, nicho_m, produto, quando, pasta,
+                                    args_planilha=args_planilha)
+        if cliques:
+            args_planilha = _com_json(args_planilha, cliques)
+            planilha = _montar_planilha(args_planilha)
+
+    # 8) Confirmar logado as lojas que só mostram selo (você entra com os seus dados na janela)
+    extra = passe_de_login(Path(str(bruto) + ".json"), alvo, nicho_m, produto, quando, args_planilha)
     if extra:
         # a varredura inteira + a releitura logada por último (o compilar deixa o arquivo mais à direita vencer)
-        planilha = compilar.main([args_planilha[0], extra] + args_planilha[1:])
+        planilha = _montar_planilha(_com_json(args_planilha, extra))
 
     print("\n" + "=" * 64)
     print(f"  PRONTO! Planilha: {planilha}")

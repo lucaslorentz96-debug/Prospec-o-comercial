@@ -295,6 +295,48 @@ def tela_de_verificacao(html: str) -> bool:
     return bool(marcador) and pequena
 
 
+# Quem recusou o robô (serviço de proteção), pela página de recusa e pelos cabeçalhos. Só informa: aparece na
+# observação ("recusou o robô (Cloudflare)") e no resumo das falhas. A página vem antes porque um serviço pode
+# estar atrás de outro (ex.: PerimeterX atrás da CloudFront).
+_PROTECAO_PAGINA = (
+    ("PerimeterX", re.compile(r"px-captcha|perimeterx|/px/client|_pxappid", re.I)),
+    ("DataDome", re.compile(r"captcha-delivery\.com|datadome", re.I)),
+    ("Imperva", re.compile(r"_incapsula_resource|incapsula incident", re.I)),
+    ("Sucuri", re.compile(r"sucuri website firewall|cloudproxy@sucuri", re.I)),
+    ("Wbuy", re.compile(r"wbuy-store-check", re.I)),
+    ("DDoS-Guard", re.compile(r"ddos-guard", re.I)),
+    ("Vercel", re.compile(r"vercel security checkpoint", re.I)),
+    ("Cloudflare", re.compile(r"challenges\.cloudflare\.com|cdn-cgi/challenge-platform|__cf_chl_|"
+                              r"cf-browser-verification|attention required! \| cloudflare", re.I)),
+    ("AWS WAF", re.compile(r"awswaf|aws-waf-token", re.I)),
+)
+_PROTECAO_CABECALHO = (  # (serviço, cabeçalho, trecho do valor; "" = basta o cabeçalho existir)
+    ("Cloudflare", "cf-ray", ""), ("Cloudflare", "server", "cloudflare"),
+    ("Vercel", "x-vercel-id", ""), ("Vercel", "x-vercel-mitigated", ""), ("Vercel", "server", "vercel"),
+    ("Akamai", "server", "akamaighost"), ("Akamai", "akamai-grn", ""),
+    ("Sucuri", "x-sucuri-id", ""), ("Imperva", "x-iinfo", ""), ("DataDome", "x-datadome", ""),
+    ("AWS WAF", "x-amzn-waf-action", ""), ("Azion", "server", "azion"), ("CloudFront", "server", "cloudfront"),
+)
+
+
+# Intermediários (CDN) que ficam na frente da plataforma da loja: a recusa é da plataforma (ex.: a Tray recusa
+# pela Azion). Na observação vale o nome da plataforma, quando ela é conhecida.
+SO_INTERMEDIARIO = {"Azion", "CloudFront", "Akamai"}
+
+
+def protecao(cabecalhos, html: str = "") -> str:
+    """Serviço que recusou o robô ("Cloudflare", "Vercel", "PerimeterX"…); "" quando não dá para saber."""
+    corpo = (html or "")[:300_000]
+    for nome, rx in _PROTECAO_PAGINA:
+        if rx.search(corpo):
+            return nome
+    h = {str(k).lower(): str(v).lower() for k, v in dict(cabecalhos or {}).items()}
+    for nome, chave, trecho in _PROTECAO_CABECALHO:
+        if chave in h and trecho in h[chave]:
+            return nome
+    return ""
+
+
 # Parede de login: a página pede e-mail/senha para seguir (ex.: o carrinho/checkout só abre logado). Não é a
 # loja em si nem bloqueio de robô; no modo navegador, com --logar, o programa pausa e VOCÊ entra na janela.
 _LOGIN_URL = re.compile(
