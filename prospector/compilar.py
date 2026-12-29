@@ -17,8 +17,10 @@ Abas geradas com --alvo todos (padrão):
 Abas geradas com --alvo <gateway> (ex.: --alvo Rede):
   <alvo> - <nicho>       lojas do nicho que usam o gateway-alvo (sim, instalado, selo e provável)  [com --nicho]
   <alvo> - outros nichos lojas de outros nichos que usam o gateway-alvo: prospects extras  [com --nicho]
-  <alvo>                 lojas que usam o gateway-alvo  [sem --nicho]
   <alvo> - <produto>     lojas com o gateway-alvo que vendem o produto (ex.: Rede - monitor)  [com --produto]
+  <alvo>                 lojas que usam o gateway-alvo; com --produto, todas elas, primeiro as que vendem o
+                         produto (as outras também são prospects)  [sem --nicho]
+  <alvo> - conferir <produto>  lojas com o gateway-alvo que não deixam conferir o produto  [com --produto]
 Sempre:
   Gateway identificado   lojas com gateway confirmado, instalado ou com selo — útil para ofertar troca de adquirente
   Verificar manualmente  lojas que bloquearam o robô (anti-bot/403); com --nicho, só as do nicho ou de
@@ -46,6 +48,7 @@ COLS = ["site", "titulo", "nicho", "usa_alvo", "evidencia_alvo", "gateways", *ME
 COLS_PRODUTO = ["vende_produto", "produtos_achados"]  # entram depois de "titulo" na busca por produto
 ROTULOS_ANTIGOS = {"(forte)": "(confirmado)", "(media)": "(selo)", "(fraca)": "(provável)"}
 USO = {"sim": 0, "instalado": 1, "selo": 2, "provavel": 3, "nao": 4}  # usa_alvo, do mais certo para o menos
+VENDE = {"sim": 0, "provavel": 1, "nao_verificado": 2}  # vende_produto: primeiro quem vende (o resto depois)
 COM_ALVO = ("sim", "instalado", "selo", "provavel")
 ORDEM_NIVEL = {"confirmado": 0, "instalado": 1, "selo": 2, "provável": 3}
 _SO_SELO = re.compile(r"^(?:selo/imagem '|texto ')")
@@ -234,8 +237,14 @@ def legenda(alvo: str, nicho: str | None, plats: list[str], produto: str | None 
                       f"Lojas com gateway que não são do nicho {nicho}: prospects extras que a varredura encontrou.")]
         return abas + itens_produto + _legenda_comum(alvo, nicho, plats)
     abas = [(f"Aba \"{alvo} - {produto}\"",
-             f"Lojas que usam a {alvo} E vendem {produto}. Verde = gateway confirmado; verde-claro = instalado; "
-             "azul = só o selo; amarelo = provável.")
+             f"Lojas que usam a {alvo} E vendem {produto} (a prioridade da busca). Verde = gateway confirmado; "
+             "verde-claro = instalado; azul = só o selo; amarelo = provável."),
+            (f"Aba \"{alvo}\"",
+             f"Todas as lojas que usam a {alvo}: primeiro as que vendem {produto}, depois as outras, que também são "
+             f"prospects (vende_produto = nao: a busca da loja e o mapa do site não têm {produto})."),
+            (f"Aba \"{alvo} - conferir {produto}\"",
+             f"Lojas com a {alvo} que não deixam conferir se vendem {produto} (sem mapa do site e busca proibida "
+             "para robôs): abra o site e procure."),
             ] if produto else []
     return abas + itens_produto + [
         ("usa_alvo = sim",
@@ -433,6 +442,10 @@ def main(argv=None) -> Path:
     elif produto is not None:
         vendem = [r for r in rows if r.get("vende_produto") in ("sim", "provavel")]
         nova_aba(f"{a.alvo} - {produto.nome}", [r for r in vendem if r.get("usa_alvo") in COM_ALVO])
+        # todas as lojas com o gateway, primeiro as que vendem o produto: a busca é a prioridade, mas as outras
+        # lojas com o gateway também são prospects
+        nova_aba(a.alvo, sorted(com_alvo, key=lambda r: (VENDE.get(r.get("vende_produto"), 3),
+                                                          USO.get(r.get("usa_alvo"), 5), r["site"])))
         conferir = [r for r in com_alvo if r.get("vende_produto") == "nao_verificado"]
         if conferir:
             nova_aba(f"{a.alvo} - conferir {produto.nome}", conferir)

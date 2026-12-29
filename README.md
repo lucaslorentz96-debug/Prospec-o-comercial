@@ -9,7 +9,9 @@ telefone, WhatsApp, Instagram, CNPJ). O resultado sai numa planilha Excel.
 Funciona para **todos os gateways** (são 28: Rede, Cielo, Getnet, Stone, Pagar.me, PagBank, Mercado Pago, Vindi,
 Asaas…). Exemplo: digite **monitor** e aperte Enter na pergunta do gateway. A planilha traz a aba **Resumo**
 (quantas lojas usam cada gateway) e **uma aba para cada gateway** com as lojas que vendem monitor e os links dos
-produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai como **"Rede - monitor"**.
+produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a planilha traz a aba **"Rede - monitor"**
+(as lojas com Rede que vendem monitor, a prioridade) e a aba **"Rede"** com **todas** as lojas com Rede, as de
+monitor primeiro: as outras também são prospects.
 
 ## Como usar (Windows)
 
@@ -32,7 +34,11 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
        Sites que só **terminam** em `.shop` ou `.store` (ex.: `premiozone.shop`) ficam para a busca ampla: numa
        amostra, só 6% tinham gateway (contra 38% dos nomes com loja/store/shop), e quase metade estava fora do ar;
      - **Busca ampla**: também sites sem essas palavras no nome (centenas de milhares; você escolhe quantos).
-       Os `.shop`/`.store` vêm primeiro;
+       Os `.shop`/`.store` vêm primeiro. O assistente diz quantos dos sites a ler são **promissores** (loja,
+       distribuidora ou o produto no nome, lojas que já usam o gateway) e quantos são os outros sites. Depois de
+       algumas buscas, os promissores já foram lidos e entram direto na planilha; o que sobra são os sites menos
+       acessados, em que poucos são lojas, e o assistente avisa que loja nova vai aparecer raramente (numa
+       varredura real, 1 loja nova com Getnet e perfume em 93 mil sites, em cerca de 8 horas);
      - **Minha lista** (`.txt`, um site por linha);
    - **quantos sites** verificar (os mais acessados vêm primeiro; o tempo estimado aparece na tela). Os sites
      que as varreduras dos últimos 6 meses **já classificaram** não são lidos de novo: entram direto na lista e
@@ -40,13 +46,21 @@ produtos. Para um gateway só, digite o nome dele (ex.: **REDE**): a aba sai com
      anterior)"), e o número de sites a verificar conta só os outros. Vale também procurando **outro gateway**:
      cada leitura guarda o que achou de todos os gateways, não só do procurado. Numa busca por **outro
      produto**, a loja já lida só confere o produto (página inicial e busca da loja, ~3x mais rápido). As
-     varreduras anteriores são as da pasta `resultados`. Veja abaixo quando um site já lido é lido de novo;
+     varreduras anteriores são as da pasta `resultados`. Veja abaixo quando um site já lido é lido de novo.
+     Digite **0** para não ler nenhum site novo: a planilha sai em segundos só com os já classificados (bom para
+     refazer a planilha de uma busca que você já rodou);
    - se quer **abrir no navegador** os sites que recusarem o robô (veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`. Pode **rolar a janela para cima** para ver as lojas já
    achadas: enquanto você olha lá em cima, a janela não pula para baixo, as lojas novas esperam e a contagem
    aparece na barra de título; ao voltar para o fim, elas aparecem. A varredura não para. (Se você selecionar
    texto com o mouse, o Windows congela a janela até você apertar Esc ou Enter.)
+   Na busca por produto com um gateway, a lista mostra **todas as lojas com o gateway**: as que vendem o produto
+   vêm com `>>` na frente, as outras sem (`— sem perfume`). As de varreduras anteriores sem o produto ficam numa
+   linha só ("… e mais 37 com Getnet de varreduras anteriores, sem perfume: estão na planilha"). A contagem
+   embaixo diz quantas são novas: `com perfume e Getnet: 9 (1 nova)`. Se passar **meia hora sem loja nova**,
+   aparece uma linha com o que foi lido nesse tempo, para você ver que a varredura segue:
+   `… 21:40  30 min sem loja nova para a lista: 6010 sites lidos, 2150 lojas (nenhuma com Getnet)`.
 5. **Pode parar quando quiser, sem perder nada.** Feche a janela do programa (**X**) ou aperte **Ctrl+C**: o que já
    foi verificado é salvo na hora, e a planilha com tudo até aquele momento (inclusive as lojas confirmadas no
    login) é montada e **abre sozinha** em alguns segundos. Fechar a janela do **navegador** também salva e segue
@@ -122,7 +136,10 @@ verificadas primeiro, depois os sites com o produto no nome (ex.: `lojademonitor
 `kryptonfilamentos.com.br`) e as palavras que você deu para o nome dos sites (ex.: `3d` acha `3dlab.com.br`,
 `voolt3d.com.br`), e depois as lojas em geral. Vale a pena: há poucos sites com o produto no nome (13 com
 "filamento" entre os sites mais acessados do Brasil), e com `3d` são mais de 800. Palavra curta como `3d` só conta
-encostada em letras (`3dlab`, não `x83dk9`).
+encostada em letras (`3dlab`, não `x83dk9`). As palavras derivadas do produto também contam no nome do site:
+**perfume** acha `perfumaria`, `perfumista` e `perfumada` (eram 277 sites com "perfume" no nome; com as perfumarias,
+459), **sapato** acha `sapataria`. Sinônimos e outras línguas (`parfum`, `fragrancia`) você digita na pergunta das
+palavras do nome.
 
 Colunas novas:
 
@@ -191,9 +208,10 @@ Com **todos os gateways** (o padrão):
 | **Verificar manualmente** | sites que bloquearam o robô e o navegador — clique no site e olhe as formas de pagamento no rodapé |
 | **Legenda** | o que significa cada coluna e cada rótulo |
 
-Escolhendo **um gateway só** (ex.: Rede), as abas principais viram **Rede - monitor**, **Rede - suplementos** e
-**Rede - outros nichos**, e as colunas `usa_alvo` e `evidencia_alvo` mostram a prova daquele gateway, com o
-endereço da página.
+Escolhendo **um gateway só** (ex.: Rede), as abas principais viram **Rede - monitor** (as lojas com Rede que
+vendem monitor) e **Rede** (todas as lojas com Rede, as de monitor primeiro, depois as que não deixaram conferir,
+depois as outras), ou **Rede - suplementos** e **Rede - outros nichos**. As colunas `usa_alvo` e `evidencia_alvo`
+mostram a prova daquele gateway, com o endereço da página.
 
 ### "confirmado", "instalado", "selo" e "provável"
 
@@ -401,7 +419,8 @@ python tests/test_deteccao.py
 - **`navegador`**: reabre os bloqueados de um `.json`, de uma planilha (aba "Verificar manualmente") ou de uma
   lista `.txt`; `--alvo`, `--oculto`, `--espera`, `--limite`, `--canal msedge|chrome`, `--produto`.
 - **`compilar`**: sem `--alvo`, cria o Resumo e uma aba para cada gateway; com `--alvo Rede`, as abas
-  "Rede - …"; `--nicho` separa "do nicho" e "outros nichos"; `--produto` filtra quem vende o produto;
+  "Rede - …"; `--nicho` separa "do nicho" e "outros nichos"; `--produto` separa quem vende o produto (com
+  `--alvo`, a aba do gateway continua com todas as lojas dele, as do produto primeiro);
   `--nomes-site 3d` põe em "Verificar manualmente" os sites bloqueados com essa palavra no nome;
   `--so-alvo` deixa só as abas principais e "Verificar manualmente".
 - **Outras fontes do `discover`**: `tranco`, `busca` (precisa de chave de API de buscador) e `urlscan`.

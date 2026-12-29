@@ -1755,6 +1755,10 @@ class _Console:
 class Tela:
     """Progresso na tela no modo --tela-so-alvo (só as lojas que interessam)."""
 
+    # tempo sem loja nova na lista (em segundos): uma linha conta o que foi lido nesse tempo. No fim de uma lista
+    # enorme, quase tudo o que sobra não é loja, e a lista podia ficar horas parada sem dizer nada
+    PULSO = 30 * 60
+
     def __init__(self, a, nicho, produto, console: _Console | None = None):
         self.a, self.nicho, self.produto = a, nicho, produto
         self.todos = a.alvo.lower() in TODOS
@@ -1763,11 +1767,18 @@ class Tela:
         # varreduras de centenas de milhares de sites)
         self._n: Counter[str] = Counter()
         self._n_interessa = 0
+        self._n_novas = 0  # das que interessam, as lidas nesta varredura (não vieram de uma anterior)
+        # desde a última linha da lista: sites lidos, lojas, lojas com o gateway (com "todos": com gateway)
+        self._desde = time.monotonic()
+        self._lido = [0, 0, 0]
 
     def conta(self, r: Result, sinal: int = 1):
         """Soma a loja na contagem (sinal=-1 tira: a 2ª tentativa troca o resultado de antes)."""
         self._n[r.usa_alvo] += sinal
-        self._n_interessa += sinal * self.interessa(r)
+        interessa = self.interessa(r)
+        self._n_interessa += sinal * interessa
+        if not r._reaproveitado:
+            self._n_novas += sinal * interessa
 
     def interessa(self, r: Result) -> bool:
         if self.produto is not None:
@@ -1776,40 +1787,96 @@ class Tela:
             return tem_gateway(r) and (self.nicho is None or bool(r.nicho))
         return r.usa_alvo != "nao"
 
+    def mostra(self, r: Result) -> bool:
+        """Entra na lista da tela: as que interessam e, na busca por produto com um gateway, também as outras lojas
+        com o gateway (sem o >> na frente): o produto é a prioridade, mas elas também são prospects."""
+        return self.interessa(r) or (self.produto is not None and not self.todos and r.usa_alvo != "nao")
+
     def linha(self, r: Result):
         a = self.a
-        if not self.interessa(r):
+        if not self.mostra(r):
+            if not r._reaproveitado or r._conferido:  # lido agora: entra na conta da linha de 30 em 30 min
+                self._lido[0] += 1
+                if r.loja_virtual == "sim":
+                    self._lido[1] += 1
+                    self._lido[2] += tem_gateway(r) if self.todos else r.usa_alvo != "nao"
             return
+        marca = "  >>" if self.interessa(r) else "    "
         prod = ""
         if self.produto is not None:
-            prod = f"  — vende {self.produto.nome}" if r.vende_produto == "sim" else f"  — talvez venda {self.produto.nome}"
+            nome = self.produto.nome
+            prod = {"sim": f"  — vende {nome}", "provavel": f"  — talvez venda {nome}", "nao": f"  — sem {nome}",
+                    "nao_verificado": f"  — não deu para conferir se vende {nome}"}.get(r.vende_produto, "")
         if self.todos:
-            texto = f"  >> {r.site}{prod}  | {r.gateways or 'gateway não identificado'}"
+            texto = f"{marca} {r.site}{prod}  | {r.gateways or 'gateway não identificado'}"
         else:
             achou = ACHOU.get(r.usa_alvo, "")
             onde = "" if self.nicho is None else ("  [nicho]" if r.nicho else "  [outro nicho]")
-            texto = f"  >> {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}"
+            texto = f"{marca} {a.alvo.upper()} {achou}: {r.site}{onde}{_onde_o_alvo(r, a.alvo)}{prod}"
         if r._reaproveitado:  # de uma varredura anterior: não foi lido agora (ou só a página inicial)
             agora = ""
             if r._conferido and r._conferir:
                 agora = f"; {' e '.join(r._conferir)} conferido{'s' if len(r._conferir) > 1 else ''} agora"
             texto += f"  [lido em {data_br(r._lido_em)}{agora}]"
         self.console.linha(texto)
+        self._desde, self._lido = time.monotonic(), [0, 0, 0]
+
+    def anteriores(self, reuso: list[Result]):
+        """As lojas de varreduras anteriores, no começo: as que interessam, uma por linha; as outras lojas com o
+        gateway (busca por produto) numa linha só, para não esconder as do produto. Todas vão para a planilha."""
+        outras = 0
+        for r in reuso:
+            if self.interessa(r):
+                self.linha(r)
+            elif self.mostra(r):
+                outras += 1
+        if outras:
+            from .compilar import _nome_aba
+            self.console.linha(f"  … e mais {outras} com {self.a.alvo} de varreduras anteriores, sem "
+                               f"{self.produto.nome}: estão na planilha (aba \"{_nome_aba(self.a.alvo)}\")")
+
+    def _pulso(self, segundos: float) -> str:
+        """Ex.: '  … 21:40  30 min sem loja nova para a lista: 6010 sites lidos, 2150 lojas (nenhuma com Getnet)'."""
+        sites, lojas, com = self._lido
+        alvo = "gateway identificado" if self.todos else self.a.alvo
+        if self.produto is not None and not self.todos:
+            detalhe = f"{com} com {alvo}, nenhuma vende {self.produto.nome}" if com else f"nenhuma com {alvo}"
+        elif self.produto is not None:
+            detalhe = f"nenhuma vende {self.produto.nome}"
+        else:
+            detalhe = f"nenhuma com {alvo}" + (" no nicho" if self.todos and self.nicho is not None else "")
+        return (f"  … {time.strftime('%H:%M')}  {round(segundos / 60)} min sem loja nova para a lista: "
+                f"{sites} {'site lido' if sites == 1 else 'sites lidos'}, {lojas} loja{'' if lojas == 1 else 's'} "
+                f"({detalhe})")
+
+    def _novas(self) -> str:
+        """' (1 nova)': quantas das que interessam foram achadas agora (quando há outras de antes)."""
+        n = self._n_novas
+        return f" ({n} nova{'s' if n != 1 else ''})" if self._n_interessa != n else ""
 
     def contador(self, rotulo: str, i: int, n: int, results: list[Result] | None = None, extra: str = ""):
         a = self.a
+        agora = time.monotonic()
+        if self._lido[0] and agora - self._desde >= self.PULSO:
+            self.console.linha(self._pulso(agora - self._desde))
+            self._desde, self._lido = agora, [0, 0, 0]
         partes = [extra] if extra else []
         if not self.todos:
             partes.append(f"{a.alvo} conf.: {self._n['sim']}  inst.: {self._n['instalado']}  "
                           f"selo: {self._n['selo']}  prov.: {self._n['provavel']}")
+            if self.produto is None and self._novas():
+                partes.append(f"novas: {self._n_novas}")
         elif self.produto is None:
             partes.append("lojas com gateway identificado" + (" no nicho" if self.nicho is not None else "")
-                          + f": {self._n_interessa}")
+                          + f": {self._n_interessa}{self._novas()}")
         if self.produto is not None:
             partes.append(f"com {self.produto.nome}"
                           + ("" if self.todos else f" e {a.alvo}")
-                          + f": {self._n_interessa}")
-        self.console.progresso(f"  {rotulo} {i}/{n}  |  " + "  |  ".join(partes), forcar=i >= n)
+                          + f": {self._n_interessa}{self._novas()}")
+        texto = f"  {rotulo} {i}/{n}  |  " + "  |  ".join(partes)
+        if len(texto) >= _largura_tela():  # não cabe na janela: sem os espaços duplos, antes de cortar o fim
+            texto = f"  {rotulo} {i}/{n} | " + " | ".join(" ".join(p.split()) for p in partes)
+        self.console.progresso(texto, forcar=i >= n)
 
 
 def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
@@ -1894,8 +1961,8 @@ def main(argv=None, ao_salvar=None, anteriores: list[Result] | None = None):
             pos[r.site] = len(results)
             results.append(r)
             tela.conta(r)
-            if a.tela_so_alvo:
-                tela.linha(r)
+        if a.tela_so_alvo:
+            tela.anteriores(reuso)
         tela.contador("Verificados", 0, len(uniq))
 
     # Assistente: dos reaproveitados, só os que entram na planilha são gravados de novo; os outros continuam no

@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import re
 import sys
+import textwrap
 import unicodedata
 from pathlib import Path
 from typing import NamedTuple
@@ -83,6 +84,9 @@ def sim_nao(texto: str, padrao: bool = True) -> bool:
 
 
 SITES_POR_MINUTO = 200  # média medida com 24 processos (varia com a internet e com os sites)
+# busca ampla: com menos sites promissores que isto na fila (~10 min), a varredura vai logo para os outros sites,
+# em que lojas são poucas (no fim da lista, numa varredura real: ~1 loja com Getnet a cada 2600 sites)
+POUCOS_PROMISSORES = 2000
 
 
 def _tempo(n: int, por_minuto: int = SITES_POR_MINUTO) -> str:
@@ -119,7 +123,8 @@ def pedir_nomes_de_site(produto: Produto) -> str:
         quais = " ou ".join(f'"{w}"' for w in produto.no_dominio)
         print(f"\nSites com {quais} no nome são verificados primeiro.")
     print("As lojas desse produto costumam ter outra palavra no NOME do site? Esses sites também vêm primeiro.")
-    print("Ex.: filamento → 3d | whey → suplementos, nutri | ração → pet. O produto continua conferido em cada loja.")
+    print("Ex.: filamento → 3d | whey → suplementos, nutri | ração → pet | perfume → parfum, fragrancia.")
+    print("O produto continua conferido em cada loja.")
     txt = perguntar("Palavras do nome dos sites, separadas por vírgula. Só Enter = nenhuma")
     produto.usar_nomes_de_site(txt)
     return ", ".join(produto.nomes_site)
@@ -242,14 +247,40 @@ def _linhas_da_separacao(sep: Separados, alvo: str, produto: Produto | None, nun
 
 
 def _o_que_tem(reuso: list, alvo: str, produto: Produto | None) -> str:
-    """Ex.: ' (84 com Cielo)' — quantos dos já classificados interessam."""
+    """Ex.: ' (84 com Cielo)' — quantos dos já classificados interessam (as mesmas lojas que a tela mostra)."""
+    def vende(r):
+        return r.vende_produto in ("sim", "provavel")
+
     if alvo == "todos":
         partes = [f"{sum(scraper.tem_gateway(r) for r in reuso)} com gateway identificado"]
+        if produto is not None:
+            partes.append(f"{sum(vende(r) for r in reuso)} vendem {produto.nome}")
     else:
-        partes = [f"{sum(r.usa_alvo != 'nao' for r in reuso)} com {alvo}"]
-    if produto is not None:
-        partes.append(f"{sum(r.vende_produto in ('sim', 'provavel') for r in reuso)} vendem {produto.nome}")
+        usam = [r for r in reuso if r.usa_alvo != "nao"]
+        partes = [f"{len(usam)} com {alvo}"]
+        if produto is not None:
+            partes.append(f"{sum(vende(r) for r in usam)} com {produto.nome} e {alvo}")
     return f" ({', '.join(partes)})"
+
+
+def _fila_da_busca_ampla(fila: list[str], promissores: set, no_nome: str, quem: str | None) -> list[str]:
+    """Busca ampla: quantos dos sites a ler são promissores (nome de loja ou do produto, lojas que já usam o
+    gateway) e quantos são os outros sites; se os promissores acabaram, avisa que loja nova vai ser rara."""
+    n_prom = sum(s in promissores for s in fila)
+    n_outros = len(fila) - n_prom
+    if not n_outros:
+        return []
+    ja = f", ou que já {quem}" if quem else ""
+    if n_prom:
+        texto = (f"Dos sites a ler, {n_prom} são promissores ({no_nome} no nome{ja}); os outros {n_outros} "
+                 "vêm depois.")
+    else:
+        texto = f"Nenhum dos sites a ler é promissor ({no_nome} no nome{ja}): sobraram só os outros sites."
+    if n_prom < POUCOS_PROMISSORES:
+        texto += (f" Os promissores já foram {'quase todos' if n_prom else 'todos'} lidos antes, e nos outros "
+                  "sites poucos são lojas: loja nova para a lista vai aparecer raramente (pode passar horas sem "
+                  "nenhuma na tela). As lojas já achadas entram direto na planilha.")
+    return textwrap.wrap(texto, width=110, initial_indent="  ", subsequent_indent="  ")
 
 
 def reabrir_bloqueados():
@@ -495,11 +526,14 @@ def main():
             quais = ", ".join(nomes[:-1]) + f" ou {nomes[-1]}" if len(nomes) > 1 else nomes[0]
             print(f"  {len(c0):>7} sites com {quais} no nome")
             print(f"  {len(c1):>7} lojas e distribuidoras em geral (o produto é conferido em cada loja)")
+            no_nome = f"loja, distribuidora ou {quais}"
         elif nicho:
             print(f"  {len(c0):>7} sites com o nicho no nome")
             print(f"  {len(c1):>7} lojas e distribuidoras em geral (o nicho é confirmado abrindo cada site)")
+            no_nome = "loja, distribuidora ou o nicho"
         else:
             print(f"  {len(c1):>7} lojas e distribuidoras")
+            no_nome = "loja ou distribuidora"
         if amplo:
             print(f"  {len(c2):>7} outros sites (a maioria não é loja e é descartada rápido)")
         print("  Desses:")
@@ -509,6 +543,10 @@ def main():
             print(f"  {len(fim_planilhas):>7} que planilhas antigas (sem o .json) dizem que {motivo}: ficam para o fim")
         if sep.antes:
             print(f"  As {len(sep.antes)} lojas que já {quem} vêm primeiro na fila.")
+        if amplo:
+            for linha in _fila_da_busca_ampla(sep.antes + novos, set(conhecidas).union(c0, c1), no_nome,
+                                              quem if conhecidas else None):
+                print(linha)
         sugestao = len(sep.antes) + len(novos)
         sugestao = (min(sugestao, 20000) if amplo else sugestao) or len(sites)
     if not sites and not reuso:
@@ -521,10 +559,14 @@ def main():
               f"(referência: 1000 sites ≈ "
               f"{_tempo(1000, ritmo)}, 5000 ≈ {_tempo(5000, ritmo)}).")
         print("A planilha vai sendo atualizada durante a varredura: dá para abrir antes de terminar.")
-        limite = perguntar("Quantos sites verificar?" + (" (sem contar os já classificados)" if reuso else ""),
-                           str(sugestao))
+        limite = perguntar("Quantos sites verificar?"
+                           + (" (sem contar os já classificados; 0 = nenhum novo)" if reuso else ""), str(sugestao))
         if limite.isdigit() and int(limite) > 0:
             sites = sites[: int(limite)]
+        elif limite.strip() == "0" and reuso:
+            # só a planilha com o que já foi classificado: lê só as lojas em que falta conferir o produto ou o
+            # nicho (página inicial), para elas não ficarem de fora
+            sites = [s for s in sites if s in sites_conferir]
     else:
         print(f"\nTodos os {len(reuso)} sites já foram classificados: a planilha sai com eles, sem ler nada de novo.")
     lista.write_text("\n".join(sites) + "\n", encoding="utf-8")

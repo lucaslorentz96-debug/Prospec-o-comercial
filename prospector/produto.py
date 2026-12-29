@@ -136,7 +136,8 @@ def _padrao_item(palavras: list[str]) -> str:
 
 
 def _raizes_dominio(w: str) -> set[str]:
-    """Como a palavra aparece no nome de um site, também no plural: colchao → colcho (colchoes), animal → animai."""
+    """Como a palavra aparece no nome de um site: no plural (colchao → colcho, de colchoes; animal → animai) e
+    nas palavras derivadas dela (perfume → perfum, de perfumaria e perfumista; sapato → sapat, de sapataria)."""
     out = {w}
     if w.endswith("ao"):
         out.add(w[:-2] + "o")
@@ -144,6 +145,8 @@ def _raizes_dominio(w: str) -> set[str]:
         out.add(w[:-1] + "i")
     elif w.endswith("m"):
         out.add(w[:-1] + "n")
+    elif w[-1] in "aeo":
+        out.add(w[:-1])
     return {r for r in out if len(r) >= 5}
 
 
@@ -194,7 +197,8 @@ class Produto:
         self.fora = palavras_fora
         self.rx_fora = (re.compile(r"(?<![a-z0-9])(?:" + "|".join(_variantes_fora(w) for w in palavras_fora)
                                    + r")(?![a-z0-9])") if palavras_fora else None)
-        self.dom_termos = sorted(dom)
+        # "perfum" já acha "perfume" e "perfumaria": as formas mais longas não acrescentam nada
+        self.dom_termos = sorted(t for t in dom if not any(o != t and o in t for o in dom))
         # para as mensagens: 'sites com "filamento" no nome'
         self.no_dominio = list(dict.fromkeys(legiveis))
         self.nomes_site: list[str] = []  # outras palavras do nome dos sites (ex.: "3d"): só ordenam a lista

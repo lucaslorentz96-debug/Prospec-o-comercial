@@ -402,6 +402,42 @@ def test_planilha_de_todos_os_gateways(tmp_path):
     assert next(wb["Legenda"].iter_rows(min_row=2, values_only=True))[0] == "Busca"
 
 
+def test_planilha_produto_com_um_gateway_tem_todas_as_lojas_dele(tmp_path):
+    """Busca por produto com um gateway: a aba do produto vem primeiro (a prioridade), mas as outras lojas com o
+    gateway continuam na planilha, numa aba com todas (as do produto no começo)."""
+    from openpyxl import load_workbook
+
+    from prospector import compilar
+
+    def linha(site, uso, vende, gw="Getnet (confirmado)"):
+        return {"site": f"https://{site}/", "status": "ok", "alvo": "Getnet", "usa_alvo": uso, "gateways": gw,
+                "evidencia_alvo": "forma de pagamento ativa no checkout (getnet-creditcard)" if uso == "sim" else
+                "selo/imagem 'getnet.png' @ x", "vende_produto": vende, "loja_virtual": "sim"}
+
+    linhas = [linha("sem.com.br", "sim", "nao"), linha("perfumes.com.br", "selo", "sim"),
+              linha("bloqueia.com.br", "sim", "nao_verificado"), linha("cheirosa.com.br", "sim", "sim"),
+              linha("talvez.com.br", "sim", "provavel"),
+              linha("outra.com.br", "nao", "sim", gw="Cielo (confirmado)")]
+    arq = tmp_path / "v.json"
+    arq.write_text(compilar.json.dumps(linhas), encoding="utf-8")
+    saida = compilar.main([str(arq), "-o", str(tmp_path / "p.xlsx"), "--alvo", "Getnet", "--produto", "perfume",
+                           "--so-alvo", "--quieto"])
+    wb = load_workbook(saida)
+    assert wb.sheetnames == ["Getnet - perfume", "Getnet", "Getnet - conferir perfume", "Verificar manualmente",
+                             "Legenda"]
+
+    def sites(aba):
+        return [r[0].replace("https://", "").rstrip("/") for r in wb[aba].iter_rows(min_row=2, values_only=True)]
+
+    assert sites("Getnet - perfume") == ["cheirosa.com.br", "talvez.com.br", "perfumes.com.br"]
+    # todas as lojas com Getnet: primeiro as de perfume, depois as que não deu para conferir, depois as outras
+    assert sites("Getnet") == ["cheirosa.com.br", "perfumes.com.br", "talvez.com.br", "bloqueia.com.br",
+                               "sem.com.br"]
+    assert sites("Getnet - conferir perfume") == ["bloqueia.com.br"]
+    legenda = [r[0] for r in wb["Legenda"].iter_rows(min_row=2, values_only=True)]
+    assert 'Aba "Getnet"' in legenda and 'Aba "Getnet - conferir perfume"' in legenda
+
+
 def test_assistente_aceita_todos_ou_nome_do_gateway(monkeypatch):
     import iniciar
     for digitado, esperado in (("", "todos"), ("todas", "todos"), ("todas as gateways", "todos"), ("REDE", "Rede"),
@@ -450,6 +486,13 @@ def test_produto_com_medidas_e_virgula_decimal():
     for dom in ("filamentos3dbrasil.com.br", "centraldofilamento.com.br", "kryptonfilamentos.com.br"):
         assert p.match_domain(dom), dom
     assert not p.match_domain("planetaplay.com.br")
+    # as palavras derivadas também: perfumaria e perfumista são lojas de perfume, sapataria de sapato
+    perfume = Produto("perfume")
+    for dom in ("perfumariasumire.com.br", "perfumistta.com.br", "vidaperfumada.com.br", "lojadeperfumes.com.br"):
+        assert perfume.match_domain(dom), dom
+    assert not perfume.match_domain("perfil.com.br")
+    assert perfume.no_dominio == ["perfume"]  # nas mensagens fica a palavra digitada
+    assert Produto("sapato").match_domain("sapatariadocentro.com.br")
     assert Produto("monitor, notebook").termos == ["monitor", "notebook"]
     assert Produto("tv 50 polegadas, monitor 24\"").nome == "tv, monitor"
 
@@ -549,7 +592,7 @@ def test_palavras_do_nome_dos_sites_so_ordenam_a_lista():
         assert p.match_domain(dom), dom
     for dom in ("x83dk9.com", "28d3kfnf3d.com", "3d.com.br", "carpete.com.br", "planeta.com.br"):
         assert not p.match_domain(dom), dom
-    assert p.match_domain("filamentos3dbrasil.com.br", so_produto=True) == ["filamento"]
+    assert p.match_domain("filamentos3dbrasil.com.br", so_produto=True) == ["filament"]
     assert not p.match_domain("3dlab.com.br", so_produto=True)
     assert p.principal("Filamento PLA Branco") and not p.principal("Impressora 3D Maker")  # o produto não muda
 
@@ -1279,6 +1322,82 @@ def test_contagem_da_tela_troca_o_resultado_da_2a_tentativa():
     assert "Cielo conf.: 1  inst.: 0  selo: 0  prov.: 0" in saida.getvalue()
 
 
+def test_tela_separa_as_lojas_novas_e_avisa_quando_a_lista_fica_parada(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from prospector import scraper
+    monkeypatch.setattr(scraper, "_largura_tela", lambda: 200)
+    con, _, saida = _console_de_teste()
+    tela = Tela(SimpleNamespace(alvo="Getnet"), None, Produto("perfume"), console=con)
+
+    def loja(site, usa="nao", vende="", reaproveitado=False, loja_virtual="sim"):
+        r = Result(site=f"https://{site}/", status="ok", loja_virtual=loja_virtual, usa_alvo=usa, vende_produto=vende)
+        if usa != "nao":
+            r.gateways = "Getnet (confirmado)"
+        r._reaproveitado = reaproveitado
+        if reaproveitado:
+            r._lido_em = "2026-12-28"
+        return r
+
+    def le(*lidos):
+        for r in lidos:
+            tela.conta(r)
+            tela.linha(r)
+            tela.contador("Verificados", 1, 10)
+
+    # de varreduras anteriores: as do produto uma por linha, as outras com Getnet numa linha só
+    antigas = [loja("antiga.com.br", "sim", "sim", reaproveitado=True),
+               loja("antiga-sem.com.br", "sim", "nao", reaproveitado=True)]
+    for r in antigas:
+        tela.conta(r)
+    tela.anteriores(antigas)
+    tela.contador("Verificados", 0, 10)
+    escrito = saida.getvalue()
+    assert ">> GETNET CONFIRMADA: https://antiga.com.br/  — vende perfume  [lido em 28/12/2026]" in escrito
+    assert "antiga-sem" not in escrito
+    assert ('… e mais 1 com Getnet de varreduras anteriores, sem perfume: estão na planilha (aba "Getnet")'
+            in escrito)
+    assert "com perfume e Getnet: 1 (0 novas)" in escrito
+    # lidos agora: a loja com Getnet sem perfume também entra na lista, sem o >> na frente
+    le(loja("blog.com.br", loja_virtual="nao"), loja("semgetnet.com.br"), loja("getnet.com.br", "sim", "nao"))
+    assert "\r     GETNET CONFIRMADA: https://getnet.com.br/  — sem perfume" in saida.getvalue()  # alinhada com as >>
+    assert tela._lido == [0, 0, 0]  # a lista andou: a meia hora conta de novo
+    le(loja("blog2.com.br", loja_virtual="nao"), loja("semgetnet2.com.br"))
+    assert "sem loja nova" not in saida.getvalue()  # ainda não deu meia hora
+    tela._desde = time.monotonic() - 31 * 60
+    tela.contador("Verificados", 6, 10)
+    assert "31 min sem loja nova para a lista: 2 sites lidos, 1 loja (nenhuma com Getnet)" in saida.getvalue()
+    tela.contador("Verificados", 6, 10)
+    assert saida.getvalue().count("sem loja nova") == 1  # a conta recomeça depois da linha
+    le(loja("nova.com.br", "sim", "sim"))
+    assert ">> GETNET CONFIRMADA: https://nova.com.br/  — vende perfume" in saida.getvalue()
+    assert "com perfume e Getnet: 2 (1 nova)" in saida.getvalue()
+
+    # sem varredura anterior, só o número
+    con, _, saida = _console_de_teste()
+    so_agora = Tela(SimpleNamespace(alvo="todos"), None, Produto("perfume"), console=con)
+    so_agora.conta(loja("nova.com.br", "sim", "sim"))
+    so_agora.contador("Verificados", 1, 1)
+    assert saida.getvalue().rstrip().endswith("com perfume: 1")
+    # gateway sem produto: "novas" à parte; a linha de meia hora diz que nenhuma usa o gateway
+    con, _, saida = _console_de_teste()
+    sem_produto = Tela(SimpleNamespace(alvo="Getnet"), None, None, console=con)
+    for r in (antigas[0], loja("nova.com.br", "sim", "sim")):
+        sem_produto.conta(r)
+    sem_produto._lido = [5, 2, 0]
+    sem_produto._desde -= 31 * 60
+    sem_produto.contador("Verificados", 2, 9)
+    assert "Getnet conf.: 2  inst.: 0  selo: 0  prov.: 0  |  novas: 1" in saida.getvalue()
+    assert "5 sites lidos, 2 lojas (nenhuma com Getnet)" in saida.getvalue()
+    # janela estreita: a linha perde os espaços duplos antes de ser cortada (o fim é o que mais interessa)
+    monkeypatch.setattr(scraper, "_largura_tela", lambda: 110)
+    con, _, saida = _console_de_teste()
+    tela.console = con
+    tela.contador("Verificados", 93060, 261266)
+    assert saida.getvalue().strip() == ("Verificados 93060/261266 | Getnet conf.: 4 inst.: 0 selo: 0 prov.: 0 | "
+                                        "com perfume e Getnet: 2 (1 nova)")
+
+
 # ---------- fechar a janela (X) / Ctrl+C: salva tudo e abre a planilha final ----------
 
 @pytest.fixture
@@ -1693,6 +1812,32 @@ def test_assistente_separa_ja_classificados_dos_que_faltam():
     assert sep.reuso == [] and [r.site for r in sep.conferir] == ["https://a.com.br/"]
     assert sep.sites_conferir == {"a.com.br"} and sep.antes == ["a.com.br", "b.com.br", "z.com.br"]
     assert iniciar._custo(["a.com.br", "x.com.br", "y.com.br"], sep.sites_conferir) == 2
+
+
+def test_assistente_avisa_quando_os_sites_promissores_ja_foram_lidos():
+    import iniciar
+
+    nome = 'loja, distribuidora ou "perfume"'
+    fila = ["getnet.com.br", "perfumaria.com.br"] + [f"site{i}.com.br" for i in range(5000)]
+    def junta(linhas):  # as linhas vêm quebradas na largura da janela
+        assert all(len(l) <= 110 for l in linhas)
+        return " ".join(" ".join(linhas).split())
+
+    texto = junta(iniciar._fila_da_busca_ampla(fila, {"getnet.com.br", "perfumaria.com.br"}, nome, "usam Getnet"))
+    assert ('Dos sites a ler, 2 são promissores (loja, distribuidora ou "perfume" no nome, ou que já usam Getnet); '
+            "os outros 5000 vêm depois.") in texto
+    assert "pode passar horas sem nenhuma" in texto
+    # primeira busca ampla: muitos promissores, sem o aviso
+    muitos = {f"site{i}.com.br" for i in range(3000)}
+    texto = junta(iniciar._fila_da_busca_ampla(fila, muitos, nome, None))
+    assert "3000 são promissores" in texto and "horas" not in texto
+    assert iniciar._fila_da_busca_ampla(["a.com.br"], {"a.com.br"}, nome, None) == []  # só promissores
+    # "com perfume e Getnet": as mesmas lojas que a tela mostra (as que vendem perfume e usam Getnet)
+    getnet = Result(site="https://g.com.br/", usa_alvo="sim", vende_produto="sim")
+    outra = Result(site="https://o.com.br/", usa_alvo="nao", vende_produto="sim")
+    assert iniciar._o_que_tem([getnet, outra], "Getnet", Produto("perfume")) == " (1 com Getnet, 1 com perfume e Getnet)"
+    assert iniciar._o_que_tem([getnet, outra], "todos", Produto("perfume")) == (
+        " (0 com gateway identificado, 2 vendem perfume)")
 
 
 def test_varredura_le_so_os_sites_novos(af, tmp_path, monkeypatch):
