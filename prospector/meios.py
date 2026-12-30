@@ -502,12 +502,19 @@ TXT_NOMES = {  # nome do gateway como aparece em frases (Rede/Stone/Koin/Zoop s�
     "Efí (Gerencianet)": r"Ef[ií]\s?Bank|Gerencianet", "PicPay": r"Pic\s?Pay", "EBANX": r"Ebanx", "Adyen": r"Adyen",
     "Zoop": r"(?-i:Zoop)", "iPag": r"(?-i:iPag|IPAG)",
 }
-_MEIO_TXT = (r"(pix(?: parcelado)?|boletos?(?: banc[aá]rios?)?(?: parcelados?)?|cart(?:[aã]o|[oõ]es) de d[eé]bito|"
-             r"d[eé]bito|cart(?:[aã]o|[oõ]es)(?: de cr[eé]dito)?|cr[eé]dito)")
-_CONECTOR = (r"[^.!?|•\n]{0,40}?\b(?:via|pel[oa]|atrav[eé]s d[oa]|por meio d[oa]|com (?:o|a))\s+"
+_UM_MEIO = (r"(?:pix(?: parcelado)?|boletos?(?: banc[aá]rios?)?(?: parcelados?)?|cart(?:[aã]o|[oõ]es) de d[eé]bito|"
+            r"d[eé]bito|cart(?:[aã]o|[oõ]es)(?: de cr[eé]dito)?|cr[eé]dito)")
+# um meio ou uma lista deles ("Pix, boleto e cartão de crédito via Mercado Pago": os três pelo Mercado Pago)
+_MEIO_TXT = rf"({_UM_MEIO}(?:\s*(?:,|/|\+|\be\b|\bou\b)\s*{_UM_MEIO})*)"
+# entre o meio e o "via": nem fim de frase nem OUTRO meio de pagamento. O texto da página vem emendado, sem a
+# divisão dos blocos: na lista do checkout "Boleto Bancário R$ 961,18 Cartão de Crédito - Via Mercado Pago", o
+# "via Mercado Pago" é do cartão, não do boleto
+_OUTRO_MEIO = r"\b(?:pix|boletos?|cart(?:[aã]o|[oõ]es)|cr[eé]dito|d[eé]bito)\b"
+_CONECTOR = (rf"(?:(?!{_OUTRO_MEIO})[^.!?|•\n]){{0,40}}?\b(?:via|pel[oa]|atrav[eé]s d[oa]|por meio d[oa]|com (?:o|a))\s+"
              r"(?:(?:adquirente|gateway|plataforma|intermediador[a]?|empresa)\s+)?")
 _FRASES = {gw: re.compile(rf"\b{_MEIO_TXT}\b(?:{_CONECTOR}|\s*[-–(:]\s*)(?:{nome})\b", re.I)
            for gw, nome in TXT_NOMES.items()}
+_UM_MEIO_RX = re.compile(_UM_MEIO, re.I)
 
 
 def frases(text: str) -> list[tuple[str, str]]:
@@ -519,9 +526,10 @@ def frases(text: str) -> list[tuple[str, str]]:
                 perto = text[max(0, m.start() - 60): m.end() + 60]
                 if S.REDE_FALSE_POSITIVE.search(perto):
                     continue
-            meio = meio_do_texto(m.group(1))
-            if meio:
-                out.append((meio, gw))
+            for um in _UM_MEIO_RX.finditer(m.group(1)):
+                meio = meio_do_texto(um.group(0))
+                if meio and (meio, gw) not in out:
+                    out.append((meio, gw))
     return out
 
 

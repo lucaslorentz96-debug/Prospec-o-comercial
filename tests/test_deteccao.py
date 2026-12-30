@@ -2155,3 +2155,20 @@ def test_planilha_aceita_caractere_invisivel_na_descricao(tmp_path):
     textos = {c for ws in load_workbook(tmp_path / "p.xlsx").worksheets
               for linha in ws.iter_rows(values_only=True) for c in linha if isinstance(c, str)}
     assert "em tratamento" in textos and "Loja A" in textos
+
+
+def test_frase_do_meio_nao_emenda_no_meio_seguinte():
+    # lista do checkout (texto emendado, sem a divisão dos blocos): o "via" é de cada cartão, não do boleto
+    checkout = ("PIX R$ 941,94 Boleto Bancário R$ 961,18 Cartão de Crédito - Via Mercado Pago R$ 1.105,49 Carteira "
+                "Mercado Pago - Opção com 2 cartões R$ 1.105,49 Cartão de Crédito - Via PayPal R$ 1.105,49")
+    assert M.frases(checkout) == [("cartao_credito", "Mercado Pago"), ("cartao_credito", "PayPal")]
+    assert M.frases("Boleto Bancário Cartão de Crédito via Mercado Pago") == [("cartao_credito", "Mercado Pago")]
+    # lista de meios com um gateway só no fim: vale para todos
+    assert M.frases("Aceitamos Pix, boleto e cartão de crédito via Mercado Pago.") == [
+        ("pix", "Mercado Pago"), ("boleto", "Mercado Pago"), ("cartao_credito", "Mercado Pago")]
+    assert M.frases("cartões de crédito e débito processados pela Cielo") == [
+        ("cartao_credito", "Cielo"), ("cartao_debito", "Cielo")]
+    assert M.frases("Pix via Mercado Pago e cartão via PayPal") == [("pix", "Mercado Pago"),
+                                                                     ("cartao_credito", "PayPal")]
+    assert M.frases("cartão em até 12x de R$ 50,00 sem juros pelo PagSeguro") == [
+        ("cartao_credito", "PagSeguro/PagBank")]
