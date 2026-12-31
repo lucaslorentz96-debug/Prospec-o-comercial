@@ -15,6 +15,9 @@ Como funciona:
   - não abre ao mesmo tempo várias lojas do mesmo servidor: Tray, Nuvemshop, Shopify… atendem milhares de
     lojas no mesmo servidor, que recusa quem abre muitas de uma vez. Se o servidor de muitas lojas recusar
     várias seguidas (bloqueio do seu IP por excesso de acessos), as lojas dele que faltam ficam para depois;
+  - tela de pagamento (--pagamento): uma loja por vez, VOCÊ põe um produto no carrinho e vai até a forma de
+    pagamento (entrando ou se cadastrando na loja, se ela pedir; a janela "Meus dados" copia os seus dados para
+    colar). O programa não clica nem preenche nada na loja: só lê as opções da tela e anota quem cobra cada meio;
   - respeita o robots.txt.
 
 Uso (normalmente o assistente faz isso sozinho):
@@ -23,6 +26,7 @@ Uso (normalmente o assistente faz isso sozinho):
     python -m prospector.navegador resultados/x/varredura.json --alvo Getnet   (destaca um gateway)
     python -m prospector.navegador lista.txt --oculto        (sem janela; quem pedir clique é pulado)
     python -m prospector.navegador resultados/x/varredura.json --sozinho   (robô devagar + navegador sem clique)
+    python -m prospector.navegador resultados/x/varredura.json --pagamento (lojas com selo: tela de pagamento)
 """
 from __future__ import annotations
 
@@ -39,12 +43,15 @@ import sys
 import threading
 import time
 import urllib.robotparser
+from dataclasses import fields
 from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
 
 from . import ao_fechar as AF
+from . import meios as M
+from . import meus_dados as MD
 from . import scraper as SC
 from . import signatures as S
 from .nichos import NichoMatcher
@@ -53,6 +60,8 @@ from .produto import Produto
 PERFIL = Path(__file__).resolve().parent.parent / "dados" / "navegador"
 BLOQUEIOS = SC.PARA_O_NAVEGADOR  # o que o navegador relê de uma varredura anterior
 ESPERA_AUTOMATICA = 15  # segundos para a verificação do próprio site terminar sozinha
+PAGAMENTO_MIN = 15  # minutos esperando você chegar na tela de pagamento de uma loja
+SEM_NOME_SEG = 60  # tela de pagamento que não diz o gateway: segundos até seguir para a próxima loja
 ABAS = 4  # sites abertos ao mesmo tempo, um em cada aba
 ABAS_SOZINHO = 6  # sem ninguém clicando, dá para abrir mais
 POR_SERVIDOR = 2  # sites do mesmo servidor abertos ao mesmo tempo
@@ -161,6 +170,9 @@ class Navegador:
         self.pulados: set[str] = set()  # sites em que você não clicou na verificação (pulou ou não respondeu)
         self.desafios: dict[str, str] = {}  # site → tela de verificação que não passou (não abre de novo)
         self.sem_resposta = 0  # pedidos seguidos sem resposta: depois de 2, para de pedir (você saiu de perto)
+        self.fechar_popups = True  # janela que o site abre sozinho fecha (na tela de pagamento quem navega é você)
+        self.meus = MD.ler() if logar else {}  # seus dados: tirados do que é anotado das lojas lidas com login
+        self.do_programa: set = set()  # páginas em que o programa lê sozinho (não são a sua tela de pagamento)
         self.fechado = False  # a janela foi fechada (por você ou no fim)
         self._parado = False
         self._loop = asyncio.new_event_loop()
@@ -222,10 +234,12 @@ class Navegador:
         self._sobra = list(self.ctx.pages)  # a aba que o navegador abre sozinho vira a primeira aba
 
     def _popup(self, page):
-        """Janela que o site abriu sozinho (propaganda, chat): fecha, para não acumular numa leitura longa."""
+        """Janela que o site abriu sozinho (propaganda, chat): fecha, para não acumular numa leitura longa.
+        Com fechar_popups desligado (você navegando), fecha só as que a aba do programa abriu."""
         async def fecha():
             try:
-                if await page.opener() is not None:
+                quem = await page.opener()
+                if quem is not None and (self.fechar_popups or quem in self.do_programa):
                     await page.close()
             except Exception:
                 pass
@@ -269,6 +283,7 @@ class Aba:
     def __init__(self, nav: Navegador, page):
         self.nav, self.page = nav, page
         self.reqs: list[str] = []
+        self.sozinha = False  # lê sem pedir nada a você (a aba do programa, enquanto você navega na sua)
 
     async def _liga(self):
         self.page.on("request", self._anota)
@@ -288,7 +303,7 @@ class Aba:
     def _limite(self, tempo: int) -> float | None:
         """Tempo máximo de uma chamada. Sem ninguém para clicar, nada pode prender a aba (página que nunca
         termina de carregar, servidor que não responde); com você clicando, a espera é a sua."""
-        if self.nav.visivel and self.nav.espera_humano > 0:
+        if self.nav.visivel and self.nav.espera_humano > 0 and not self.sozinha:
             return None
         return tempo + ESPERA_AUTOMATICA + 60
 
@@ -354,6 +369,8 @@ class Aba:
             if await self._passou():
                 await self._assenta()
                 return True
+        if self.sozinha:  # quem pede o clique é a sua aba, se a loja pedir para você também
+            return False
         if not nav.visivel or nav.espera_humano <= 0 or nav.sem_resposta >= 2:
             nav.recusados.add(host)
             return False
@@ -397,7 +414,8 @@ class Aba:
         nav = self.nav
         if host in nav.logados:
             return True
-        if host in nav.recusou_login or not nav.visivel or nav.espera_humano <= 0 or nav.sem_resposta >= 2:
+        if self.sozinha or host in nav.recusou_login or not nav.visivel or nav.espera_humano <= 0 \
+                or nav.sem_resposta >= 2:
             return False
         async with nav._vez_humano:  # um pedido por vez; as outras abas seguem trabalhando
             if not S.tela_de_login(await self._html(), self.page.url):  # saiu do login enquanto esperava a vez
@@ -430,7 +448,7 @@ class Aba:
 
     async def _abrir(self, url: str, tempo: int) -> Resposta:
         host = urlparse(url).netloc.lower()
-        if host in self.nav.desafios:  # a verificação deste site não passou: não abre de novo (dá a mesma tela)
+        if host in self.nav.desafios and not self.sozinha:  # a verificação não passou: não abre de novo
             return Resposta(url, 403, self.nav.desafios[host])
         self.reqs.clear()
         resp = await self._ir(url, tempo)
@@ -442,7 +460,7 @@ class Aba:
         if S.tela_de_verificacao(html):
             if await self._espera_verificacao(host):
                 html, status = await self._html(), 200
-            else:
+            elif not self.sozinha:  # (a sua aba ainda pode passar: a da leitura sozinha não marca o site)
                 self.nav.desafios[host] = html
         if self.nav.logar and S.tela_de_login(html, self.page.url):
             if await self._espera_login(urlparse(url).netloc.lower()):
@@ -463,6 +481,81 @@ class Aba:
         except self.nav._Erro:
             return Resposta(url, 0, b"", "")
         return Resposta(final or url, int(st or 0), base64.b64decode(b64 or ""), tipo or "")
+
+    # ------------------------------------------------------------------ tela de pagamento (você navega)
+
+    def so_esta(self):
+        """Fecha as outras abas suas (o checkout da loja anterior não pode ser lido como o da próxima)."""
+        async def fecha():
+            for p in list(self.nav.ctx.pages):
+                if p is not self.page and p not in self.nav.do_programa:
+                    try:
+                        await p.close()
+                    except Exception:
+                        pass
+        try:
+            self.nav._rodar(fecha(), 30)
+        except Exception:
+            pass
+
+    async def _le_tela(self) -> dict | None:
+        """A tela de pagamento em qualquer aba aberta (a loja pode abrir o checkout numa aba nova)."""
+        for page in reversed(list(self.nav.ctx.pages)):  # a mais nova primeiro
+            try:
+                if page in self.nav.do_programa or page.is_closed() or not (page.url or "").startswith("http"):
+                    continue
+                rotulos, quadros = [], []
+                for fr in page.frames:
+                    try:
+                        rotulos += await asyncio.wait_for(fr.evaluate(_OPCOES_JS), 5) or []
+                    except Exception:  # quadro navegando ou fechado
+                        pass
+                    if fr is not page.main_frame and (fr.url or "").startswith("http"):
+                        quadros.append(fr.url)
+                tela = ler_tela(page.url, rotulos, quadros)
+                if tela:
+                    return tela
+            except Exception:
+                continue
+        return None
+
+    async def _vigia_pagamento(self, minutos: int, sem_nome: int | None = None) -> tuple[dict | None, str]:
+        """Espera você chegar na tela de pagamento e lê as opções dela. Devolve (tela, motivo): "lida" (as opções
+        dizem o gateway), "sem_nome" (a tela ficou sem_nome segundos sem dizer o gateway), "enter" (você pulou a
+        loja), "tempo" (passou do limite) ou "janela" (fechou o navegador). Com "enter" e "tempo", tela é a
+        melhor tela de pagamento vista até ali (ou None)."""
+        fim = time.monotonic() + minutos * 60
+        sem_nome = sem_nome or SEM_NOME_SEG
+        melhor, antes, iguais, desde, avisou = None, None, 0, 0.0, False
+        while time.monotonic() < fim:
+            await asyncio.sleep(1.5)
+            if self.nav.fechado:
+                return melhor, "janela"
+            if _enter_apertado():
+                return melhor, "enter"
+            tela = await self._le_tela()
+            if not tela:
+                antes, iguais = None, 0
+                continue
+            chave = (tuple(tela["todos"]), tuple(sorted(tela["gateways"])))
+            if chave == antes:
+                iguais += 1
+            else:  # a tela mudou (carregando, ou você escolheu uma opção): conta de novo
+                antes, iguais, desde = chave, 0, time.monotonic()
+            if melhor is None or len(tela["gateways"]) >= len(melhor["gateways"]):
+                melhor = tela
+            if tela["nomeados"] and iguais >= 2:  # a mesma tela em três leituras seguidas: terminou de carregar
+                return tela, "lida"
+            if tela["nomeados"]:
+                continue
+            if not avisou:
+                avisou = True
+                self.nav.aviso(f"\a     Vi a tela de pagamento ({', '.join(tela['tipos'])}), mas as opções não dizem o "
+                               "gateway.\n     Se quiser, clique na opção de cartão: às vezes o formulário mostra de "
+                               f"quem é. Sigo para a próxima loja em {sem_nome} s (Enter aqui = já).")
+            if time.monotonic() - desde >= sem_nome:
+                return melhor, "sem_nome"
+        return melhor, "tempo"
 
 
 class NavegadorFetcher(SC.Fetcher):
@@ -605,6 +698,7 @@ def reler(sites: list[str], alvo: str = "Rede", nicho: NichoMatcher | None = Non
             if nav.fechado:
                 return SC.Result(site=SC.normalize(site), status=FECHADO, alvo=alvo)
             r.observacao = _observacao(nav, r)
+            sem_meus_dados(r, nav.meus)
             aba.limpar()
             return r
         except SemNavegador:
@@ -954,7 +1048,319 @@ def pendentes(fontes: list, pasta: Path | None = None) -> dict:
     return out
 
 
-def sites_para_login(caminho: str, pular_logadas: bool = True) -> list[str]:
+# ---------------------------------------------------------------------- tela de pagamento (você navega)
+
+CONFERIDA = "tela de pagamento conferida"  # na observação: a loja já foi conferida (não é oferecida de novo)
+
+# Opções de pagamento visíveis na página (e em cada quadro): textos curtos com um meio de pagamento, fora do
+# cabeçalho, do menu e do rodapé (o rodapé repete os selos da loja inteira), e o alt/title das imagens das
+# opções (o logo do gateway no lugar do nome). Só textos: nada do que você digitou nos campos.
+_OPCOES_JS = r"""() => {
+  const MEIO = /\b(pix|boletos?|cart(?:ão|ao|ões|oes)|cr[eé]dito|d[eé]bito|carteira|pay ?pal|pic ?pay|saldo|transfer[eê]ncia|dep[oó]sito|parcelad[oa]s?)\b/i;
+  const FORA = 'footer, header, nav, aside, [class*="footer" i], [id*="footer" i], [class*="rodape" i], [id*="rodape" i]';
+  const corpo = (document.body && document.body.innerText) || '';
+  if (!MEIO.test(corpo)) return [];
+  const out = [], visto = new Set();
+  const poe = (t) => {
+    t = (t || '').replace(/\s+/g, ' ').trim();
+    if (t && t.length <= 100 && !visto.has(t)) { visto.add(t); out.push(t); }
+  };
+  const aparece = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const sel = 'label, li, button, a, span, div, p, h2, h3, h4, h5, strong, b, td, dt, dd, ' +
+              '[role="radio"], [role="tab"], [role="button"]';
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= 80) break;
+    const tc = el.textContent || '';
+    if (tc.length > 400 || !MEIO.test(tc)) continue;
+    const t = el.innerText || '';
+    if (t.length > 140 || t.split('\n').length > 4 || !MEIO.test(t) || el.closest(FORA) || !aparece(el)) continue;
+    poe(t);
+  }
+  const opcao = 'label, li, button, [role="radio"], [class*="payment" i], [class*="pagamento" i], ' +
+                '[id*="payment" i], [id*="pagamento" i]';
+  for (const el of document.querySelectorAll('img[alt], img[title], [aria-label]')) {
+    if (out.length >= 120) break;
+    if (el.closest(FORA) || !el.closest(opcao) || !aparece(el)) continue;
+    poe(el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('title'));
+  }
+  return out;
+}"""
+_URL_CHECKOUT = re.compile(r"checkout|pagamento|payment|finaliz|fechar|pedido|order|onepage|one-page|etapa|step|"
+                           r"confirm", re.I)
+_URL_CARRINHO = re.compile(r"(?:^|[/#])(?:carrinho|cart|sacola|basket|bag)(?:[/?#.=_-]|$)", re.I)
+_URL_PAGAR = re.compile(r"pagamento|payment|pagar|billing", re.I)
+_URL_CONTA = re.compile(r"minha-?conta|my-?account|meus-?pedidos|/account|rastre", re.I)
+# páginas que só contam como a loja recebe (não são a tela de pagamento de uma compra)
+_URL_INFO = re.compile(r"formas?[-_]de[-_]pagamento|pol[ií]tica|institucional|/paginas?/|/pages?/|ajuda|faq|"
+                       r"d[uú]vidas|como-comprar|termos|/blog", re.I)
+_URL_COMPRA = re.compile(r"checkout|finaliz|onepage|one-page", re.I)
+_TIPOS = [("pix", r"\bpix\b"), ("boleto", r"boleto"), ("débito", r"d[eé]bito"),
+          ("cartão", r"cart(?:[aã]o|[oõ]es)|cr[eé]dito"), ("carteira", r"carteira|wallet|saldo"),
+          ("transferência", r"transfer[eê]ncia|dep[oó]sito")]
+_CARTEIRA = re.compile(r"carteira|wallet|saldo|\bconta\b", re.I)
+# formulário ou botão do gateway num quadro (iframe) da tela: o endereço do quadro diz de quem é
+QUADRO_GW = {"Mercado Pago": r"mercadopago\.|mercadolibre\.|mercadolivre\.", "PayPal": r"paypal\.com",
+             "PagSeguro/PagBank": r"pagseguro\.|pagbank\.", "Stripe": r"stripe\.com", "Adyen": r"adyen\.com",
+             "Pagar.me": r"pagar\.me", "Iugu": r"iugu\.com", "Getnet": r"getnet\.com\.br",
+             "Cielo": r"cielo\.com\.br", "Rede": r"userede\.com\.br", "Vindi/Yapay": r"vindi\.com\.br|yapay\.com\.br",
+             "EBANX": r"ebanx\.com", "Appmax": r"appmax\.com\.br", "Asaas": r"asaas\.com", "PicPay": r"picpay\.com"}
+
+
+def _limpa(t: str) -> str:
+    """Texto de uma opção sem preço e sem números longos (final do cartão salvo, código do pedido)."""
+    t = re.sub(r"R\$\s*[\d.,]+", " ", t)
+    t = re.sub(r"\d{3,}", "…", t)
+    return re.sub(r"\s+", " ", t).strip(" -–|:•")
+
+
+def _tipos(t: str) -> set[str]:
+    return {tipo for tipo, rx in _TIPOS if re.search(rx, t, re.I)}
+
+
+def ler_tela(url: str, rotulos: list[str], quadros=()) -> dict | None:
+    """A tela de pagamento de uma loja, pelos textos das opções (e os quadros com formulário de gateway).
+    None = não é a tela de pagamento (outra página, o carrinho, menos de dois meios de pagamento). Devolve:
+      gateways: gateway → meios que as opções dele dizem ([] = não diz o meio);
+      rotulos: gateway → textos das opções dele;  todos: os textos das opções (um meio cada);
+      tipos: meios vistos;  nomeados: gateways com o nome numa opção;
+      completa: toda opção de um meio só diz o seu gateway (aí quem não está na tela pode ser rebaixado)."""
+    u = urlparse(url)
+    onde = f"{u.path}?{u.query}#{u.fragment}"
+    if not _URL_CHECKOUT.search(onde) or _URL_CONTA.search(onde) or \
+            (_URL_INFO.search(onde) and not _URL_COMPRA.search(onde)) or \
+            ((_URL_CARRINHO.search(u.path) or _URL_CARRINHO.search(u.fragment)) and not _URL_PAGAR.search(onde)):
+        return None
+    tipos: set[str] = set()
+    gws: dict[str, list[str]] = {}
+    por_gw: dict[str, list[str]] = {}
+    todos: list[str] = []
+    completa = True
+    for t in dict.fromkeys(c for c in (_limpa(x) for x in rotulos) if c):
+        seus = _tipos(t)
+        pares = M.frases(t)
+        nomes = list(dict.fromkeys([gw for _, gw in pares] + M.nomes_no_texto(t)))
+        if not seus and any(gw in M.CARTEIRAS for gw in nomes):
+            seus = {"carteira"}  # a opção "PayPal" sozinha: pagar com a conta (carteira) dele
+        tipos |= seus
+        if not seus and not nomes:
+            continue
+        for meio, gw in pares:
+            gws.setdefault(gw, []).append(meio)
+        for gw in nomes:
+            if not any(g == gw for _, g in pares):  # o nome sem "via": o meio é o da própria opção
+                if _CARTEIRA.search(t) or (gw in M.CARTEIRAS and not seus - {"carteira"}):
+                    meio = "outros_meios"
+                else:
+                    meio = M.meio_do_texto(t) if len(seus) == 1 else None
+                gws.setdefault(gw, []).extend([meio] if meio else [])
+            por_gw.setdefault(gw, []).append(t)
+        if len(seus) <= 1:  # uma opção (o bloco com várias opções juntas não conta para "completa")
+            todos.append(t)
+            if seus and not nomes:
+                completa = False  # opção que não diz quem cobra (ex.: só "Pix")
+    nomeados = sorted(gws)
+    for q in quadros:
+        host = urlparse(q).netloc.lower()
+        for gw, rx in QUADRO_GW.items():
+            if re.search(rx, host):
+                gws.setdefault(gw, [])
+                por_gw.setdefault(gw, []).append(f"formulário do {gw} na tela")
+    if len(tipos) < 2 and not (tipos and gws):
+        return None
+    return {"gateways": {gw: list(dict.fromkeys(m)) for gw, m in gws.items()},
+            "rotulos": {gw: list(dict.fromkeys(v)) for gw, v in por_gw.items()}, "todos": todos[:8],
+            "tipos": [t for t, _ in _TIPOS if t in tipos], "nomeados": nomeados, "completa": completa and bool(gws)}
+
+
+def resumo_tela(tela: dict) -> str:
+    """'Mercado Pago (cartão e carteira); PayPal (cartão)'."""
+    partes = []
+    for gw, meios in tela["gateways"].items():
+        ms = [m for m in dict.fromkeys(meios) if m]
+        partes.append(f"{gw} ({M.formas(ms)})" if ms else gw)
+    return "; ".join(partes)
+
+
+_CONTATOS = {"emails", "telefones", "whatsapp", "instagram"}
+
+
+def sem_meus_dados(r: SC.Result, dados: dict) -> None:
+    """Tira da leitura feita com o seu login os SEUS dados (ex.: o seu e-mail no topo da página logada não é o
+    e-mail da loja). dados = meus_dados.ler()."""
+    if not dados:
+        return
+    for f in fields(r):
+        v = getattr(r, f.name)
+        if f.name.startswith("_") or not isinstance(v, str) or not v:
+            continue
+        novo = MD.esconder(v, dados)
+        if f.name in _CONTATOS and novo != v:
+            novo = "; ".join(p for p in novo.split("; ") if "…" not in p)
+        setattr(r, f.name, novo)
+    r._evidencias = {gw: MD.esconder(e, dados) for gw, e in r._evidencias.items()}
+
+
+def _instrucoes(primeira: bool, minutos: int) -> str:
+    if not primeira:
+        return ("\a  >> Sua vez: ponha um produto no carrinho e siga até a forma de pagamento, sem finalizar "
+                "(Enter aqui = pular a loja).")
+    return ("\a  >> Agora é com você, na janela do navegador:\n"
+            "     1) ponha qualquer produto no carrinho e siga até a tela da FORMA DE PAGAMENTO (não finalize);\n"
+            "     2) se a loja pedir login ou cadastro, faça ali mesmo. Na janela \"Meus dados\", clique num dado\n"
+            "        para copiar e cole no campo da loja com Ctrl+V;\n"
+            "     3) quando a tela de pagamento aparecer, eu leio sozinho e abro a próxima loja.\n"
+            "     A outra aba do navegador é o programa lendo as lojas: deixe aberta e use a da frente.\n"
+            f"     Enter aqui = pular esta loja. Espero até {minutos} min por loja. O produto fica no carrinho\n"
+            "     da loja (não é pedido; tire depois, se quiser).")
+
+
+def _le_loja(aba: "Aba", site: str, alvo: str, nicho, produto, produto_quando: str) -> SC.Result:
+    """A leitura normal da loja (início, página de pagamento, um produto) numa aba do navegador."""
+    f = NavegadorFetcher(aba)
+    try:
+        return SC._scan_site(f, site, alvo, False, nicho, produto, produto_quando)
+    except SemNavegador:
+        raise
+    except Exception as e:  # nunca para por causa de uma loja
+        return SC.Result(site=SC.normalize(site), status=f"erro: {type(e).__name__}", alvo=alvo)
+    finally:
+        f.close()
+
+
+def conferir_pagamento(sites: list[str], alvo: str = "todos", nicho: NichoMatcher | None = None,
+                       produto: Produto | None = None, produto_quando: str = "alvo", canal: str | None = None,
+                       executavel: str | None = None, aviso=None, ao_resultado=None,
+                       minutos: int = PAGAMENTO_MIN) -> list[SC.Result]:
+    """Confere cada loja na TELA DE PAGAMENTO, com você navegando, uma loja por vez:
+      1) a loja abre na sua aba; ao mesmo tempo, uma aba do programa (atrás) lê a loja sozinha e já vai lendo a
+         próxima, então você não espera a leitura;
+      2) você põe qualquer produto no carrinho e vai até a tela de pagamento, sem finalizar a compra; se a loja
+         pedir cadastro, você faz (a janela "Meus dados" copia seus dados para colar);
+      3) o programa lê as opções da tela sozinho, anota quem cobra cada meio ("confirmado") e abre a próxima.
+    Não clica em nada da loja e não preenche nada: só lê o que aparece na janela. Lojas puladas não entram no
+    resultado (ficam como estavam)."""
+    falar = aviso or (lambda m: print(m, file=sys.stderr, flush=True))
+    nav = Navegador(visivel=True, espera_humano=180, canal=canal, executavel=executavel, aviso=falar, logar=True)
+    nav.fechar_popups = False  # o checkout pode abrir numa aba nova: quem navega é você
+    antes = SC.MAX_EXTRA_PAGES
+    SC.MAX_EXTRA_PAGES = 1  # início + 1 página de pagamento + 1 de produto
+    leitor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="leitura")
+    out: list[SC.Result] = []
+    try:
+        programa = [nav.nova_aba()]  # a aba em que o programa lê as lojas sozinho (abre primeiro: fica atrás)
+        programa[0].sozinha = True
+        nav.do_programa.add(programa[0].page)
+        sua = [nav.nova_aba()]  # a sua aba (a da frente)
+
+        def le(site: str) -> SC.Result:  # no fio da leitura
+            if programa[0].fechada():  # a aba do programa foi fechada: abre outra, atrás da sua
+                if nav.fechado:
+                    raise SemNavegador("o navegador foi fechado")
+                nova = nav.nova_aba()
+                nova.sozinha = True
+                nav.do_programa.add(nova.page)
+                programa[0] = nova
+                try:
+                    nav._rodar(sua[0].page.bring_to_front(), 10)
+                except Exception:
+                    pass
+            return _le_loja(programa[0], site, alvo, nicho, produto, produto_quando)
+
+        futuros: dict[int, concurrent.futures.Future] = {}
+
+        def agenda(j: int):
+            if j < len(sites) and j not in futuros:
+                futuros[j] = leitor.submit(le, sites[j])
+
+        for i, site in enumerate(sites):
+            if nav.fechado:
+                break
+            if sua[0].fechada():
+                sua[0] = nav.nova_aba()
+            aba = sua[0]
+            aba.so_esta()
+            agenda(i)
+            agenda(i + 1)  # a próxima loja já vai sendo lida enquanto você confere esta
+            falar(f"\n  Loja {i + 1}/{len(sites)}: {site}")
+            try:
+                nav._rodar(aba._ir(SC.normalize(site), 35), 90)
+            except SemNavegador:
+                break
+            except Exception as e:
+                if nav.fechado:
+                    break
+                falar(f"     A loja não abriu ({str(e)[:80]}): pulei.")
+                continue
+            falar(_instrucoes(i == 0, minutos))
+            try:
+                tela, motivo = nav._rodar(aba._vigia_pagamento(minutos), None)
+            except SemNavegador:
+                break
+            if motivo == "janela" or nav.fechado:
+                break
+            if not tela:
+                falar("     " + ("Pulada" if motivo == "enter" else f"Passaram {minutos} min") +
+                      ": a loja fica como estava.")
+                continue
+            try:
+                fut = futuros.pop(i)
+                try:
+                    r = fut.result(timeout=1)
+                except concurrent.futures.TimeoutError:
+                    falar("     Terminando de ler a loja…")
+                    r = fut.result()
+                if r.status != "ok":  # a aba do programa não passou (verificação, login): lê na sua aba
+                    falar("     Lendo a loja na sua aba…")
+                    r = _le_loja(aba, site, alvo, nicho, produto, produto_quando)
+            except SemNavegador:
+                break
+            if nav.fechado:
+                break
+            if r.status != "ok":
+                falar(f"     Não consegui ler a loja agora ({r.status}): fica como estava.")
+                continue
+            if SC.aplica_tela(r, tela, alvo):
+                r.observacao = f"{CONFERIDA} no navegador, com você: {resumo_tela(tela)}"
+                falar(f"\a     Tela de pagamento lida: {resumo_tela(tela)}.")
+            else:
+                r.observacao = (f"{CONFERIDA} no navegador, com você: as opções ({', '.join(tela['tipos'])}) "
+                                "não dizem o gateway")
+                falar("     A tela de pagamento não diz o nome do gateway: a loja fica como estava (anotado).")
+            sem_meus_dados(r, nav.meus)
+            out.append(r)
+            if ao_resultado:
+                ao_resultado(i + 1, len(sites), r)
+    finally:
+        SC.MAX_EXTRA_PAGES = antes
+        nav.fechar()  # primeiro: a leitura que estiver no meio termina na hora
+        leitor.shutdown(wait=False, cancel_futures=True)
+    return out
+
+
+def sites_para_pagamento(caminho: str) -> list[str]:
+    """Lojas só com selo para conferir na tela de pagamento; as já conferidas antes ficam de fora."""
+    return sites_para_login(caminho, pular_logadas=False, pular_conferidas=True)
+
+
+def lojas_com_selo(rows, pular_logadas: bool = True, pular_conferidas: bool = False) -> list[str]:
+    """Das linhas de uma varredura: lojas lidas que só mostram selo (um gateway aparece, mas nenhum confirmado).
+    As lidas agora vêm antes das que vieram de uma varredura anterior. pular_logadas: sem as que já foram lidas
+    depois do seu login e continuam só com selo; pular_conferidas: sem as já conferidas na tela de pagamento."""
+    vistos, out, de_antes = set(), [], []
+    for r in rows:
+        site = str(r.get("site") or "")
+        gw = str(r.get("gateways") or "")
+        if site.startswith("http") and str(r.get("status") or "") == "ok" and site not in vistos \
+                and "(selo)" in gw and "(confirmado)" not in gw:
+            vistos.add(site)
+            obs = str(r.get("observacao") or "")
+            if (pular_logadas and "depois do seu login" in obs) or (pular_conferidas and CONFERIDA in obs):
+                continue
+            (de_antes if "(varredura anterior)" in obs else out).append(site)
+    return out + de_antes
+
+
+def sites_para_login(caminho: str, pular_logadas: bool = True, pular_conferidas: bool = False) -> list[str]:
     """Lojas lidas que só mostram selo (um gateway aparece, mas nenhum confirmado): dá para confirmar logando.
     De um .json do scraper ou planilha .xlsx; num .txt, as linhas (você escolhe as lojas).
     As lidas agora vêm antes das que vieram de uma varredura anterior. pular_logadas: tira as que já foram lidas
@@ -973,18 +1379,7 @@ def sites_para_login(caminho: str, pular_logadas: bool = True) -> list[str]:
             it = wb[aba].iter_rows(values_only=True)
             cab = [str(c or "") for c in next(it, [])]
             rows += [dict(zip(cab, linha)) for linha in it]
-    vistos, out, de_antes = set(), [], []
-    for r in rows:
-        site = str(r.get("site") or "")
-        gw = str(r.get("gateways") or "")
-        if site.startswith("http") and str(r.get("status") or "") == "ok" and site not in vistos \
-                and "(selo)" in gw and "(confirmado)" not in gw:
-            vistos.add(site)
-            obs = str(r.get("observacao") or "")
-            if pular_logadas and "depois do seu login" in obs:
-                continue
-            (de_antes if "(varredura anterior)" in obs else out).append(site)
-    return out + de_antes
+    return lojas_com_selo(rows, pular_logadas, pular_conferidas)
 
 
 def main(argv=None):
@@ -1005,6 +1400,9 @@ def main(argv=None):
     ap.add_argument("--logar", action="store_true",
                     help="relê as lojas que só mostram selo e pausa para VOCÊ entrar na janela (confirma o gateway "
                          "logado, com os seus dados; o perfil guarda o login)")
+    ap.add_argument("--pagamento", action="store_true",
+                    help="lojas que só mostram selo, uma por vez: VOCÊ vai até a tela de pagamento (com o seu login "
+                         "ou cadastro) e o programa lê as opções dela; abre a janela Meus dados para copiar e colar")
     ap.add_argument("--espera", type=int, default=90, help="segundos esperando você clicar na verificação/login")
     ap.add_argument("--limite", type=int, help="no máximo N sites")
     ap.add_argument("--abas", type=int, help=f"sites abertos ao mesmo tempo (padrão {ABAS}; --sozinho: {ABAS_SOZINHO})")
@@ -1018,7 +1416,9 @@ def main(argv=None):
     elif a.alvo not in S.GATEWAYS:
         ap.error(f"--alvo deve ser um de: {', '.join(S.GATEWAYS)} ou todos")
     quando = a.produto_quando or ("todos" if todos else "alvo")
-    if a.logar:
+    if a.pagamento:
+        sites = sites_para_pagamento(a.entrada)
+    elif a.logar:
         sites = sites_para_login(a.entrada)
     elif a.clique:
         sites = sites_para_clique(_linhas(a.entrada))
@@ -1027,8 +1427,8 @@ def main(argv=None):
     if a.limite:
         sites = sites[: a.limite]
     if not sites:
-        print("Nenhuma loja com selo para confirmar." if a.logar else "Nenhum site bloqueado nessa entrada.",
-              file=sys.stderr)
+        print("Nenhuma loja com selo para confirmar." if a.logar or a.pagamento else
+              "Nenhum site bloqueado nessa entrada.", file=sys.stderr)
         return []
     if not instalar():
         raise SystemExit("Não consegui instalar o Playwright (pip install playwright).")
@@ -1048,7 +1448,15 @@ def main(argv=None):
         extra = f" | {r.gateways}" if r.gateways else ""
         print(f"  [{etapa} {i}/{n}] {marca}{r.status:<18} {r.site}{extra}", file=sys.stderr, flush=True)
 
-    if a.sozinho:
+    if a.pagamento:
+        janela = MD.abrir_janela()
+        try:
+            conferir_pagamento(sites, a.alvo, nicho, produto, quando, canal=a.canal, executavel=a.executavel,
+                               ao_resultado=lambda i, n, r: mostra(i, n, r, "pagamento"))
+        finally:
+            MD.fechar_janela(janela)
+            res = grav.fim()
+    elif a.sozinho:
         res = recuperar(sites, a.saida, a.alvo, nicho, produto, quando, abas=a.abas or ABAS_SOZINHO, canal=a.canal,
                         executavel=a.executavel, ao_resultado=mostra)
     else:

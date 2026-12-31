@@ -2172,3 +2172,159 @@ def test_frase_do_meio_nao_emenda_no_meio_seguinte():
                                                                      ("cartao_credito", "PayPal")]
     assert M.frases("cartão em até 12x de R$ 50,00 sem juros pelo PagSeguro") == [
         ("cartao_credito", "PagSeguro/PagBank")]
+
+
+# ---------- tela de pagamento (você navega até ela; o programa só lê as opções) e Meus dados ----------
+
+PATOLOCO = ["2. Escolha a forma de pagamento", "PIX", "R$ 941,94", "PIX R$ 941,94", "Boleto Bancário",
+            "Boleto Bancário R$ 961,18", "Cartão de Crédito - Via Mercado Pago R$ 1.105,49",
+            "Carteira Mercado Pago - Opção com 2 cartões R$ 1.105,49", "Cartão de Crédito - Via PayPal R$ 1.105,49"]
+
+
+def test_tela_de_pagamento_com_dois_gateways():
+    from prospector import navegador as NV
+    tela = NV.ler_tela("https://patoloco.com.br/checkout/pagamento", PATOLOCO)
+    assert tela["gateways"] == {"Mercado Pago": ["cartao_credito", "outros_meios"], "PayPal": ["cartao_credito"]}
+    assert tela["nomeados"] == ["Mercado Pago", "PayPal"]
+    assert not tela["completa"]  # Pix e boleto não dizem quem cobra: os outros gateways do site ficam como estão
+    assert NV.resumo_tela(tela) == "Mercado Pago (cartão e carteira); PayPal (cartão)"
+    assert NV.ler_tela("https://loja.com.br/checkout/#/payment", PATOLOCO)
+    # carrinho, página de produto, a sua conta e a página que só conta como a loja recebe não são a tela
+    for url in ("https://patoloco.com.br/carrinho", "https://loja.com.br/checkout/cart/",
+                "https://loja.com.br/checkout/#/cart", "https://patoloco.com.br/produto/x",
+                "https://loja.com.br/minha-conta/pedidos", "https://loja.com.br/formas-de-pagamento",
+                "https://loja.com.br/pagina/formas-de-pagamento"):
+        assert NV.ler_tela(url, PATOLOCO) is None, url
+    # banner com um meio só ("desconto no Pix") não é a tela de pagamento
+    assert NV.ler_tela("https://loja.com.br/checkout", ["10% de desconto no Pix"]) is None
+
+
+def test_tela_completa_confirma_e_rebaixa_quem_nao_aparece():
+    from prospector import navegador as NV
+    from prospector.scraper import aplica_tela
+    tela = NV.ler_tela("https://loja.com.br/checkout/pagamento",
+                       ["Cartão de crédito via Getnet", "Pix via Mercado Pago", "Boleto (PagHiper)", "PayPal"])
+    assert tela["completa"]
+    assert tela["gateways"] == {"Getnet": ["cartao_credito"], "Mercado Pago": ["pix"], "PagHiper": ["boleto"],
+                                "PayPal": ["outros_meios"]}
+    res = Result(site="https://loja.com.br/")
+    analyze_html('<footer><h4>Formas de pagamento</h4><img alt="Cielo" src="/c.png"><img alt="Getnet" src="/g.png">'
+                 '</footer>', "https://loja.com.br/", res)
+    classify(res, "todos")
+    assert "Cielo (selo)" in res.gateways and "Getnet (selo)" in res.gateways
+    assert aplica_tela(res, tela, "todos")
+    assert "Getnet (confirmado)" in res.gateways and "PayPal (confirmado)" in res.gateways
+    assert "Cielo (provável)" in res.gateways  # só o selo, e não está entre as opções da tela
+    assert (res.pix, res.cartao_credito, res.boleto) == ("Mercado Pago", "Getnet", "PagHiper")
+    assert "na tela de pagamento" in res._evidencias["Getnet"]
+    # tela que não diz o gateway: nada muda
+    sem_nome = NV.ler_tela("https://loja.com.br/checkout", ["Cartão de crédito", "Pix", "Boleto bancário"])
+    assert sem_nome["tipos"] == ["pix", "boleto", "cartão"] and not sem_nome["nomeados"]
+    outra = Result(site="https://loja.com.br/")
+    assert not aplica_tela(outra, sem_nome, "todos")
+
+
+def test_tela_de_pagamento_gateway_pelo_quadro_do_formulario():
+    from prospector import navegador as NV
+    tela = NV.ler_tela("https://loja.com.br/checkout/pagamento", ["Cartão de crédito", "Pix"],
+                       ["https://secure-fields.mercadopago.com/x", "https://www.youtube.com/embed/y"])
+    assert tela["gateways"] == {"Mercado Pago": []} and not tela["nomeados"]
+
+
+def test_opcoes_da_tela_de_pagamento_no_navegador():
+    import re
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    from prospector import navegador as NV
+    pagina = """<html><body><header>Cartão presente? Pague com Pix!</header><main>
+      <h3>2. Escolha a forma de pagamento</h3>
+      <div class="panel"><a>PIX</a><span>R$ 941,94</span></div>
+      <div class="panel"><a>Boleto Bancário</a><span>R$ 961,18</span></div>
+      <div class="panel"><a>Cartão de Crédito - Via Mercado Pago</a><span>R$ 1.105,49</span></div>
+      <div class="panel"><a>Carteira Mercado Pago - Opção com 2 cartões</a></div>
+      <div class="panel"><a>Cartão de Crédito - Via PayPal</a></div>
+      <div class="panel" style="display:none"><a>Cartão de Crédito - Via Cielo</a></div>
+      <p>Entrega: Maria Exemplo, Avenida Paulista, 1000</p>
+      </main><footer>Pague no cartão via PagSeguro</footer><div class="rodape-loja">Boleto via PagHiper</div>
+      </body></html>"""
+    try:
+        with sync_api.sync_playwright() as p:
+            nav = p.chromium.launch()
+            page = nav.new_page()
+            page.set_content(pagina)
+            rotulos = page.evaluate(NV._OPCOES_JS)
+            nav.close()
+    except Exception as e:  # sem navegador nesta máquina
+        pytest.skip(f"navegador indisponível: {e}")
+    # nem o rodapé (PagSeguro, PagHiper), nem a opção escondida (Cielo), nem o endereço
+    assert not any(re.search(r"Cielo|PagSeguro|PagHiper|Paulista", r) for r in rotulos), rotulos
+    tela = NV.ler_tela("https://patoloco.com.br/checkout/pagamento", rotulos)
+    assert tela["gateways"] == {"Mercado Pago": ["cartao_credito", "outros_meios"], "PayPal": ["cartao_credito"]}
+
+
+def test_leitura_com_login_nao_leva_os_seus_dados():
+    from prospector import meus_dados as MD
+    from prospector import navegador as NV
+    dados = {"nome": "Maria Exemplo da Silva", "email": "maria.exemplo@exemplo.com", "celular": "(11) 98765-4321",
+             "cpf": "123.456.789-09", "cep": "01310-100", "endereco": "Avenida Paulista"}
+    r = Result(site="https://loja.com.br/", titulo="Olá, Maria Exemplo da Silva | Loja",
+               emails="contato@loja.com.br; maria.exemplo@exemplo.com", telefones="(11) 3333-4444; 11 98765 4321",
+               observacao="tela de pagamento conferida no navegador, com você: Cielo (cartão)")
+    r._evidencias = {"Cielo": "na tela de pagamento (aberta por você): Cartão de crédito Cielo - Maria Exemplo da Silva"}
+    NV.sem_meus_dados(r, dados)
+    assert r.emails == "contato@loja.com.br" and r.telefones == "(11) 3333-4444"
+    assert "Maria" not in r.titulo and "Maria" not in r._evidencias["Cielo"]
+    assert r.observacao == "tela de pagamento conferida no navegador, com você: Cielo (cartão)"
+    assert MD.esconder("CPF 123.456.789-09, CEP 01310100, Avenida Paulista, 1000", dados) == "CPF …, CEP …, …, 1000"
+    assert MD.esconder("nada seu aqui", {}) == "nada seu aqui"
+
+
+def test_meus_dados_para_copiar_e_colar(tmp_path):
+    from prospector import meus_dados as MD
+    arq = tmp_path / "meus_dados.json"
+    assert MD.ler(arq) == {}
+    respostas = iter(["Maria Exemplo da Silva", "maria@exemplo.com", "(11) 98765-4321", "123.456.789-09"] + [""] * 8)
+    MD.editar(lambda texto: next(respostas), arq)
+    d = MD.ler(arq)
+    assert d == {"nome": "Maria Exemplo da Silva", "email": "maria@exemplo.com", "celular": "(11) 98765-4321",
+                 "cpf": "123.456.789-09"}
+    itens = MD.itens(d)
+    assert ("Sobrenome", "Exemplo da Silva", "Exemplo da Silva") in itens  # cadastros com nome e sobrenome separados
+    assert ("CPF", "123.456.789-09", "12345678909") in itens  # copia só os números: o campo da loja põe os pontos
+    respostas = iter(["", "-"] + [""] * 10)  # Enter mantém; "-" apaga
+    MD.editar(lambda texto: next(respostas), arq)
+    assert MD.ler(arq) == {"nome": "Maria Exemplo da Silva", "celular": "(11) 98765-4321", "cpf": "123.456.789-09"}
+    assert "senha" not in arq.read_text(encoding="utf-8")
+
+
+def test_tela_de_pagamento_nao_reoferece_loja_conferida(tmp_path):
+    import json
+
+    import iniciar
+    from prospector import navegador as NV
+    linhas = [
+        {"site": "https://conferida.com.br/", "status": "ok", "gateways": "Cielo (selo)",
+         "observacao": f"{NV.CONFERIDA} no navegador, com você: as opções (pix, cartão) não dizem o gateway"},
+        {"site": "https://logada.com.br/", "status": "ok", "gateways": "Cielo (selo)",
+         "observacao": "lido pelo navegador depois do seu login"},
+        {"site": "https://nova.com.br/", "status": "ok", "gateways": "Rede (selo)"},
+    ]
+    v = tmp_path / "varredura.json"
+    v.write_text(json.dumps(linhas), encoding="utf-8")
+    assert NV.sites_para_pagamento(str(v)) == ["https://logada.com.br/", "https://nova.com.br/"]
+    assert NV.sites_para_login(str(v)) == ["https://conferida.com.br/", "https://nova.com.br/"]
+    # o assistente junta a varredura com as conferências feitas depois (a mais nova vale)
+    pag = tmp_path / "pagamento_20261231_100000.json"
+    pag.write_text(json.dumps([dict(linhas[2], observacao=f"{NV.CONFERIDA} no navegador, com você: Rede (cartão)"),
+                               dict(linhas[1], observacao=f"{NV.CONFERIDA} no navegador, com você: x")]),
+                   encoding="utf-8")
+    (tmp_path / "outro.json").write_text("[]", encoding="utf-8")
+    jsons = [str(v)] + iniciar._extras_da_pasta(tmp_path)
+    assert [Path(j).name for j in jsons] == ["varredura.json", pag.name]
+    assert NV.lojas_com_selo(iniciar._linhas_de(jsons).values(), pular_logadas=False, pular_conferidas=True) == []
+    assert iniciar.passe_de_pagamento(jsons, "todos", None, None, "todos", tmp_path) is None  # nada a perguntar
+
+
+def test_nomes_de_gateway_no_texto():
+    assert M.nomes_no_texto("Carteira Mercado Pago ou PayPal") == ["Mercado Pago", "PayPal"]
+    assert M.nomes_no_texto("Cartão de crédito") == []

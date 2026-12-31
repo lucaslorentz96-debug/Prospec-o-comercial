@@ -76,6 +76,12 @@ def gateway_conhecido(txt: str) -> str | None:
     return None
 
 
+def nomes_no_texto(txt: str) -> list[str]:
+    """Todos os gateways citados no texto, na ordem em que aparecem ("PayPal ou Mercado Pago")."""
+    achados = sorted((m.start(), nome) for rx, nome in _NOMES for m in [rx.search(txt)] if m)
+    return list(dict.fromkeys(nome for _, nome in achados))
+
+
 def nome_gateway(txt: str) -> str:
     """Nome padronizado; desconhecido → o próprio texto, limpo."""
     return gateway_conhecido(txt) or re.sub(r"\s+", " ", txt).strip()[:40]
@@ -343,7 +349,8 @@ def nuvemshop(soup, html: str) -> tuple[list[tuple[str, str, int]], dict, dict] 
 # Ex.: loja com Nuvem Pago (cartão e Pix) e Asaas (boleto, cartão e Pix): no checkout, o Asaas só faz o boleto.
 UMA_POR_FORMA = ("cartao_credito", "cartao_debito", "boleto", "pix")
 SO_TRANSPARENTE = {"Asaas"}
-NOMES_FORMAS = {"cartao_credito": "cartão", "cartao_debito": "débito", "boleto": "boleto", "pix": "Pix"}
+NOMES_FORMAS = {"cartao_credito": "cartão", "cartao_debito": "débito", "boleto": "boleto", "pix": "Pix",
+                "outros_meios": "carteira", "parcelado_sem_cartao": "parcelado sem cartão"}
 
 
 def formas(meios: list[str]) -> str:
@@ -557,6 +564,9 @@ def preencher(res):
         for i in res._wc:
             for meio, nome, nivel in meios_do_id(i):
                 adiciona(res, meio, nome, nivel)
+    for gw, meios in getattr(res, "_tela", {}).items():  # tela de pagamento vista com você: o meio de cada opção
+        for meio in meios:
+            adiciona(res, meio, gw, EXATO)
     niveis = {gw: ("fraca" if all(l == "fraca" for l, _ in ev) else "visto") for gw, ev in res._gw.items()}
     confirmados = {gw for gw, l in niveis.items() if l != "fraca"}  # ativo, instalado ou selo
     if not res._completo:

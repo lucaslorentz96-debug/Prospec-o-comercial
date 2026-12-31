@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 from prospector import ao_fechar as AF
 from prospector import compilar, discover, scraper
+from prospector import meus_dados as MD
 from prospector.ao_fechar import abrir
 from prospector import signatures as S
 from prospector.nichos import NICHOS, NichoMatcher
@@ -442,26 +443,8 @@ def recuperar_recusados():
     data = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
     pasta = fonte.parent if fonte.suffix == ".json" else PASTA / "resultados" / f"bloqueados_{data[:8]}"
     pasta.mkdir(parents=True, exist_ok=True)
-    busca = _busca_da_pasta(pasta) if fonte.suffix == ".json" else {}
-
-    if busca.get("opcoes"):  # a mesma busca da varredura: nada a perguntar
-        alvo, nicho = busca.get("alvo") or "todos", busca.get("nicho") or None
-        produto = Produto(busca["produto"]) if busca.get("produto") else None
-        if produto and busca.get("nomes_site"):
-            produto.usar_nomes_de_site(busca["nomes_site"])
-        print(f"\nMesma busca da varredura: gateway {'todos' if alvo == 'todos' else alvo}"
-              + (f", produto {produto.nome}" if produto else "") + (f", nicho {nicho}" if nicho else "") + ".")
-        planilha = pasta / busca["planilha"]
-        opcoes_pl = list(busca["opcoes"])
-    else:
-        alvo = escolher_gateway(busca.get("alvo") or "todos")
-        dica = "Digite - para nenhum" if busca.get("produto") else "Só Enter = nenhum"
-        txt = perguntar(f"\nProduto para conferir (ex.: monitor). {dica}", busca.get("produto", ""))
-        produto = Produto(txt) if txt.strip() and txt.strip() != "-" else None
-        nicho = None
-        sobre = _slug(produto.nome if produto else pasta.name)
-        planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
-        opcoes_pl = ["--alvo", alvo] + (["--produto", produto.texto] if produto else [])
+    alvo, nicho, produto, planilha, opcoes_pl = _a_busca(pasta, _busca_da_pasta(pasta) if fonte.suffix == ".json"
+                                                         else {})
     quando = "todos" if alvo == "todos" else "alvo"
 
     sites = _na_ordem_da_fila(ler, pasta)
@@ -476,9 +459,8 @@ def recuperar_recusados():
         print("Pode minimizar a janela do navegador e deixar trabalhando. Pode fechar (o navegador ou esta janela)")
         print("quando quiser: o que já foi lido fica salvo e a planilha abre sozinha.\n")
     saida = pasta / f"navegador_{data}"
-    anteriores = sorted((j for j in pasta.glob("navegador_*.json") if j != Path(str(saida) + ".json")),
-                        key=lambda j: j.stat().st_mtime)
-    jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + [str(j) for j in anteriores]
+    anteriores = _extras_da_pasta(pasta, sem=[str(saida) + ".json"])
+    jsons = ([str(fonte)] if fonte.suffix == ".json" else []) + anteriores
     pl_args = jsons + [str(saida) + ".json", "-o", str(planilha)] + opcoes_pl
     AF.planilha(pl_args)  # se você fechar a janela no meio: salva e abre a planilha com o que já foi lido
     nicho_m = NichoMatcher.from_arg(nicho) if nicho else None
@@ -491,7 +473,7 @@ def recuperar_recusados():
               + (f"; {clique} pediram a verificação \"não sou robô\"" if clique else "")
               + f"; {len(sites) - lidos - clique} continuam sem leitura (ficam para a próxima vez).")
     planilha = _montar_planilha(pl_args)
-    extra = rodada_de_cliques([str(fonte)] + [str(j) for j in anteriores] + [str(saida) + ".json"], alvo, nicho_m,
+    extra = rodada_de_cliques([str(fonte)] + anteriores + [str(saida) + ".json"], alvo, nicho_m,
                               produto, quando, pasta, clicar, pl_args)
     if extra:
         planilha = _montar_planilha(_com_json(pl_args, extra))
@@ -505,92 +487,160 @@ def _selos(gw: str) -> str:
     return ", ".join(p[: -len(" (selo)")] for p in gw.split("; ") if p.endswith("(selo)"))
 
 
-def passe_de_login(bruto_json: Path, alvo: str, nicho, produto, quando: str, args_planilha: list[str] | None = None):
-    """Oferece abrir no navegador as lojas que só mostram selo, para VOCÊ logar e confirmar o gateway.
+def _extras_da_pasta(pasta: Path, sem=()) -> list[str]:
+    """Leituras feitas depois da varredura, na pasta dela (navegador, cliques, login, tela de pagamento), da mais
+    velha para a mais nova: na planilha, a mais nova vale (o compilar deixa o arquivo mais à direita vencer)."""
+    tira = {Path(x).resolve() for x in sem}
+    arqs = [*pasta.glob("navegador_*.json"), *pasta.glob("login_confirmado.json"), *pasta.glob("pagamento_*.json")]
+    return [str(a) for a in sorted(arqs, key=lambda a: a.stat().st_mtime) if a.resolve() not in tira]
 
-    Você entra com os seus dados na janela da própria loja (o programa nunca guarda a senha); como o perfil do
-    navegador guarda o cookie, é um login por loja. Depois relê a loja logada e refaz a planilha."""
+
+def _linhas_de(jsons) -> dict[str, dict]:
+    """A leitura mais nova de cada site nesses .json (o arquivo mais à direita vale, como na planilha)."""
+    out: dict[str, dict] = {}
+    for j in jsons:
+        try:
+            linhas = json.loads(Path(j).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for r in linhas if isinstance(linhas, list) else []:
+            if isinstance(r, dict) and r.get("site"):
+                out[str(r["site"])] = r
+    return out
+
+
+def _a_busca(pasta: Path, busca: dict):
+    """(alvo, nicho, produto, planilha, opções da planilha) da varredura da pasta: os de busca.json; nas
+    varreduras de versões antigas (sem busca.json), pergunta."""
+    if busca.get("opcoes"):  # a mesma busca da varredura: nada a perguntar
+        alvo, nicho = busca.get("alvo") or "todos", busca.get("nicho") or None
+        produto = Produto(busca["produto"]) if busca.get("produto") else None
+        if produto and busca.get("nomes_site"):
+            produto.usar_nomes_de_site(busca["nomes_site"])
+        print(f"\nMesma busca da varredura: gateway {'todos' if alvo == 'todos' else alvo}"
+              + (f", produto {produto.nome}" if produto else "") + (f", nicho {nicho}" if nicho else "") + ".")
+        return alvo, nicho, produto, pasta / busca["planilha"], list(busca["opcoes"])
+    alvo = escolher_gateway(busca.get("alvo") or "todos")
+    dica = "Digite - para nenhum" if busca.get("produto") else "Só Enter = nenhum"
+    txt = perguntar(f"\nProduto para conferir (ex.: monitor). {dica}", busca.get("produto", ""))
+    produto = Produto(txt) if txt.strip() and txt.strip() != "-" else None
+    sobre = _slug(produto.nome if produto else pasta.name)
+    planilha = pasta / f"prospeccao_{sobre}_{_alvo_slug(alvo)}_navegador.xlsx"
+    return alvo, None, produto, planilha, ["--alvo", alvo] + (["--produto", produto.texto] if produto else [])
+
+
+def _meus_dados_para_cadastro():
+    """Na primeira vez, oferece guardar os seus dados para copiar e colar nos cadastros das lojas."""
+    dados = MD.ler()
+    if dados:
+        print(f"\n  Seus dados para copiar e colar: {len(dados)} guardados (para mudar: \"Meus dados\", na primeira "
+              "pergunta do assistente).")
+        return
+    print("\n  Para os cadastros, dá para deixar seus dados prontos para COPIAR E COLAR (nome, e-mail, celular,")
+    print("  CPF, endereço…): uma janela pequena mostra cada um, e um clique copia. Quem preenche a loja é você.")
+    print("  Ficam só neste computador (dados\\meus_dados.json). A senha não fica guardada: você digita.")
+    if sim_nao("Guardar seus dados agora?", True):
+        MD.editar(perguntar)
+
+
+def passe_de_pagamento(jsons: list, alvo: str, nicho, produto, quando: str, pasta: Path,
+                       pl_args: list[str] | None = None) -> str | None:
+    """Oferece conferir na TELA DE PAGAMENTO as lojas que só mostram selo, uma por vez: você põe um produto no
+    carrinho e vai até a forma de pagamento (entrando ou se cadastrando na loja, se ela pedir: a janela "Meus
+    dados" copia seus dados para colar), e o programa lê as opções da tela sozinho. Devolve o .json das lojas
+    conferidas (None = nenhuma)."""
     from prospector import navegador as NV
 
-    try:
-        sites = NV.sites_para_login(str(bruto_json))
-        ja_logadas = len(NV.sites_para_login(str(bruto_json), pular_logadas=False)) - len(sites)
-    except Exception:
-        return
-    if ja_logadas:
-        print(f"\n  {ja_logadas} {'loja' if ja_logadas == 1 else 'lojas'} com selo já "
-              f"{'foi lida' if ja_logadas == 1 else 'foram lidas'} depois do seu login numa varredura anterior "
-              "(continua só com selo): não abro de novo.")
+    linhas = _linhas_de(jsons)
+    sites = NV.lojas_com_selo(linhas.values(), pular_logadas=False, pular_conferidas=True)
     if not sites:
-        return
+        return None
+    um = len(sites) == 1
     print("\n" + "-" * 64)
-    frase = "loja mostra" if len(sites) == 1 else "lojas mostram"
-    print(f"  {len(sites)} {frase} o selo de um gateway, mas só dá para CONFIRMAR logando (o pagamento")
-    print("  aparece dentro da conta/checkout). Exemplos:")
-    try:
-        import json as _json
-        linhas = {r["site"]: r for r in _json.loads(bruto_json.read_text(encoding="utf-8"))}
-    except Exception:
-        linhas = {}
-    for s in sites[:20]:
-        selos = _selos(str(linhas.get(s, {}).get("gateways") or ""))
-        print(f"    {s}{'  — selo ' + selos if selos else ''}")
-    if len(sites) > 20:
-        print(f"    … e mais {len(sites) - 20}.")
-    print("\n  Se quiser, uma janela abre essas lojas e PARA quando pedir login: você entra com os seus dados")
-    print("  (e-mail e senha, na página da loja), e o programa lê o pagamento já logado. Vai no seu ritmo;")
-    print("  o login fica guardado para a próxima vez. O programa nunca recebe nem guarda a sua senha.")
-    quantas = "a loja" if len(sites) == 1 else f"as {len(sites)} lojas"
-    if not sim_nao(f"Abrir {quantas} no navegador para você logar e confirmar o gateway?", False):
-        return
+    print(f"  {len(sites)} {'loja mostra' if um else 'lojas mostram'} só o SELO do gateway. Para confirmar (e achar "
+          "outros")
+    print("  gateways, como um PayPal que só aparece no fim da compra), dá para ver no navegador a tela de")
+    print(f"  pagamento {'dela' if um else 'de cada uma'}. Exemplos:")
+    for site in sites[:10]:
+        selos = _selos(str(linhas.get(site, {}).get("gateways") or ""))
+        print(f"    {site}{'  — selo ' + selos if selos else ''}")
+    if len(sites) > 10:
+        print(f"    … e mais {len(sites) - 10}.")
+    print("\n  Como funciona: a janela abre uma loja por vez. Você põe qualquer produto no carrinho e vai até a")
+    print("  forma de pagamento, SEM finalizar. Se a loja pedir login ou cadastro, você faz ali mesmo, copiando")
+    print("  seus dados da janela \"Meus dados\" (Ctrl+V na loja). O programa lê a tela de pagamento sozinho e")
+    print("  abre a próxima loja. O login fica guardado: da próxima vez, a loja não pede de novo.")
+    print("  Uns 2 a 3 minutos por loja (menos nas lojas em que você já tem conta).")
+    if not sim_nao(f"Conferir {'a loja' if um else 'as lojas'} na tela de pagamento?", False):
+        return None
     if not NV.instalar():
         print("Não consegui instalar o componente do navegador (Playwright). Pulei esta parte.")
-        return
-    limite = perguntar(f"Quantas das {len(sites)} lojas abrir? (uma de cada vez você loga)", str(len(sites)))
-    if limite.isdigit() and int(limite) > 0:
-        sites = sites[: int(limite)]
-    print("\nUma janela do navegador vai abrir as lojas. Quando uma pedir login, eu aviso aqui e espero você")
-    print("entrar na janela. Enter aqui = pula aquela loja. Pode FECHAR a janela quando quiser: o que já foi")
-    print("confirmado fica salvo, e da próxima vez as lojas que você já logou não pedem login de novo.\n")
-    saida = bruto_json.with_name("login_confirmado")
-
-    # salva a cada loja (não só no fim): se você fechar a janela ou o PC desligar, o que já confirmou não se perde
-    parciais: list = []
+        return None
+    _meus_dados_para_cadastro()
+    if not um:
+        limite = perguntar(f"\nQuantas das {len(sites)} lojas? (uma de cada vez)", str(len(sites)))
+        if limite.isdigit() and int(limite) > 0:
+            sites = sites[: int(limite)]
+    saida = pasta / f"pagamento_{datetime.datetime.now():%Y%m%d_%H%M%S}"
+    grav = NV.Gravador(str(saida), "pagamento")  # salva aos poucos: fechar a janela no meio não perde nada
+    if pl_args:  # se você fechar a janela do programa agora: a planilha final já inclui as lojas conferidas
+        AF.planilha(_com_json(pl_args, str(saida) + ".json"))
 
     def mostra(i, n, r):
-        parciais.append(r)
-        try:
-            scraper.write_outputs(parciais, str(saida), ("json",))
-            if args_planilha:  # se fechar a janela do programa agora: a planilha final já inclui o login
-                AF.planilha(_com_json(args_planilha, str(saida) + ".json"))
-        except Exception:
-            pass
-        if alvo == "todos":  # sem gateway-alvo: vale o que a loja mostrou de mais forte
-            marca = ("CONFIRMADO" if "(confirmado)" in r.gateways else
-                     "instalado" if "(instalado)" in r.gateways else
-                     "ainda só selo" if "(selo)" in r.gateways else "sem gateway")
-        else:
-            marca = {"sim": "CONFIRMADO", "instalado": "instalado", "selo": "ainda só selo",
-                     "provavel": "provável"}.get(r.usa_alvo, "sem " + alvo)
-        print(f"  [{i}/{n}] {marca:<14} {r.site}  {r.gateways}", file=sys.stderr, flush=True)
+        grav.add(r)
+        print(f"  [{i}/{n}] {r.site}  {r.gateways}", file=sys.stderr, flush=True)
 
-    res = NV.reler(sites, alvo, nicho, produto, quando, visivel=True, espera_humano=120,
-                   ao_resultado=mostra, logar=True) or parciais
+    print("\nAbrindo a janela do navegador. Pode FECHAR a janela quando quiser: o que já foi conferido fica salvo.")
+    janela = MD.abrir_janela()
+    try:
+        NV.conferir_pagamento(sites, alvo, nicho, produto, quando, ao_resultado=mostra)
+    except NV.SemNavegador as e:
+        print(f"\n  O navegador não abriu ({e}).")
+    finally:
+        MD.fechar_janela(janela)
+        res = grav.fim()
     if not res:
-        print("\n  Você fechou a janela antes de confirmar alguma loja: nada mudou, a planilha continua igual.")
-        return
-    scraper.write_outputs(res, str(saida), ("json",))
-    confirmados = sum(1 for r in res if "(confirmado)" in r.gateways)
-    if len(res) < len(sites):  # você fechou a janela no meio
-        print(f"\n  Janela do navegador fechada. SALVEI tudo: {len(res)} de {len(sites)} lojas lidas "
-              f"({confirmados} confirmadas).")
-        print(f"  As {len(sites) - len(res)} que faltaram continuam como \"selo\" — é só rodar de novo depois "
-              "(as que você já logou não pedem login outra vez).")
-        print("  Agora monto a planilha final com tudo e abro ela pra você…")
-    else:
-        print(f"\n  {confirmados} de {len(res)} lojas confirmadas depois do login. Montando a planilha final…")
-    # a releitura logada vale mais: entra por último na recompilação (o compilar deixa o arquivo mais à direita vencer)
+        print("\n  Nenhuma loja conferida: a planilha continua igual.")
+        return None
+    conf = sum("(confirmado)" in r.gateways for r in res)
+    print(f"\n  Conferidas na tela de pagamento: {len(res)} de {len(sites)} "
+          f"{'loja' if len(sites) == 1 else 'lojas'} ({conf} com gateway confirmado). Montando a planilha…")
     return str(saida) + ".json"
+
+
+def conferir_anterior():
+    """Menu: as lojas que só mostram selo numa varredura anterior, conferidas na tela de pagamento."""
+    from prospector import navegador as NV
+
+    opcoes = []
+    for f in sorted((PASTA / "resultados").glob("*/varredura.json"), key=lambda p: -p.stat().st_mtime):
+        jsons = [str(f)] + _extras_da_pasta(f.parent)
+        n = len(NV.lojas_com_selo(_linhas_de(jsons).values(), pular_logadas=False, pular_conferidas=True))
+        if n:
+            opcoes.append((f"{f.parent.name}: {n} {'loja' if n == 1 else 'lojas'} só com selo", f, jsons))
+    if not opcoes:
+        print("\nNenhuma varredura com lojas que só mostram selo (ou todas já foram conferidas).")
+        return
+    escolha = escolher("Qual varredura?", [o[0] for o in opcoes])
+    _, fonte, jsons = next(o for o in opcoes if o[0] == escolha)
+    pasta = fonte.parent
+    alvo, nicho, produto, planilha, opcoes_pl = _a_busca(pasta, _busca_da_pasta(pasta))
+    quando = "todos" if alvo == "todos" else "alvo"
+    pl_args = jsons + ["-o", str(planilha)] + opcoes_pl
+    extra = passe_de_pagamento(jsons, alvo, NichoMatcher.from_arg(nicho) if nicho else None, produto, quando, pasta,
+                               pl_args)
+    if not extra:
+        return
+    planilha = _montar_planilha(_com_json(pl_args, extra))
+    print(f"\nPRONTO! Planilha: {planilha}")
+    abrir(planilha)
+    AF.concluido()
+
+
+def meus_dados():
+    """Menu: guardar ou mudar os dados que você copia e cola nos cadastros das lojas."""
+    MD.editar(perguntar)
+    print("  A janela para copiar abre sozinha quando você confere lojas na tela de pagamento.")
 
 
 def main():
@@ -607,10 +657,18 @@ def main():
         "Por NICHO (suplementos, pet, moda…)",
         "Todas as lojas (qualquer nicho)",
         "Ler sozinho (robô devagar + navegador) os sites que recusaram o robô numa varredura anterior",
+        "Conferir na tela de pagamento as lojas que só mostram selo, de uma varredura anterior",
+        "Meus dados: guardar ou mudar os dados que você copia e cola nos cadastros das lojas",
     ]
     modo = escolher("Como você quer procurar as lojas?", modos)
     if modo == modos[3]:
         recuperar_recusados()
+        return
+    if modo == modos[4]:
+        conferir_anterior()
+        return
+    if modo == modos[5]:
+        meus_dados()
         return
     produto: Produto | None = None
     nicho: str | None = None
@@ -790,10 +848,11 @@ def main():
             args_planilha = _com_json(args_planilha, cliques)
             planilha = _montar_planilha(args_planilha)
 
-    # 8) Confirmar logado as lojas que só mostram selo (você entra com os seus dados na janela)
-    extra = passe_de_login(Path(str(bruto) + ".json"), alvo, nicho_m, produto, quando, args_planilha)
+    # 8) Conferir na tela de pagamento as lojas que só mostram selo (você navega até ela; o programa lê)
+    extra = passe_de_pagamento(args_planilha[: args_planilha.index("-o")], alvo, nicho_m, produto, quando, pasta,
+                               args_planilha)
     if extra:
-        # a varredura inteira + a releitura logada por último (o compilar deixa o arquivo mais à direita vencer)
+        # a varredura inteira + as lojas conferidas por último (o compilar deixa o arquivo mais à direita vencer)
         planilha = _montar_planilha(_com_json(args_planilha, extra))
 
     print("\n" + "=" * 64)

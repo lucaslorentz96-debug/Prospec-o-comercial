@@ -26,6 +26,9 @@ monitor primeiro: as outras também são prospects.
      - **todas as lojas**;
      - **ler sozinho os sites que recusaram o robô** numa varredura anterior: o robô tenta de novo, devagar, e
        o navegador lê o resto sem você clicar em nada (veja [Sites que não abrem](#sites-que-não-abrem));
+     - **conferir na tela de pagamento** as lojas que só mostram selo, de uma varredura anterior (veja
+       [Conferir na tela de pagamento](#conferir-na-tela-de-pagamento-você-navega-o-programa-lê));
+     - **Meus dados**: guardar ou mudar os dados que você copia e cola nos cadastros das lojas;
    - **gateway**: só Enter = **todos** (a planilha sai com uma aba para cada gateway); ou digite o número ou o
      nome de um só (ex.: `REDE`, `cielo`, `pagbank`);
    - **de onde vêm as lojas**:
@@ -52,6 +55,8 @@ monitor primeiro: as outras também são prospects.
      refazer a planilha de uma busca que você já rodou);
    - se quer que o **navegador leia sozinho**, no fim, os sites que recusarem o robô (veja abaixo). Se algum
      pedir a verificação "não sou robô", no fim o assistente pergunta se você quer clicar neles (é opcional).
+     Depois, se houver lojas que só mostram o **selo** do gateway, ele pergunta se você quer conferi-las na **tela
+     de pagamento** (também opcional; veja abaixo).
 4. A planilha é **atualizada a cada 500 sites** (pode abrir durante a varredura) e abre sozinha no fim.
    Ela fica em `resultados\<nicho>_<gateway>_<data>\`. Pode **rolar a janela para cima** para ver as lojas já
    achadas: enquanto você olha lá em cima, a janela não pula para baixo, as lojas novas esperam e a contagem
@@ -64,8 +69,8 @@ monitor primeiro: as outras também são prospects.
    aparece uma linha com o que foi lido nesse tempo, para você ver que a varredura segue:
    `… 21:40  30 min sem loja nova para a lista: 6010 sites lidos, 2150 lojas (nenhuma com Getnet)`.
 5. **Pode parar quando quiser, sem perder nada.** Feche a janela do programa (**X**) ou aperte **Ctrl+C**: o que já
-   foi verificado é salvo na hora, e a planilha com tudo até aquele momento (inclusive as lojas confirmadas no
-   login) é montada e **abre sozinha** em alguns segundos. Fechar a janela do **navegador** também salva e segue
+   foi verificado é salvo na hora, e a planilha com tudo até aquele momento (inclusive as lojas conferidas na
+   tela de pagamento) é montada e **abre sozinha** em alguns segundos. Fechar a janela do **navegador** também salva e segue
    direto para a planilha final. Se a planilha antiga estiver aberta no Excel, a nova sai como `..._novo.xlsx`.
    O que aconteceu ao fechar fica anotado em `dados\ultimo_fechamento.txt`.
 
@@ -303,22 +308,46 @@ costumam ser proibidos para robôs no `robots.txt` (na Tray, por exemplo). O rob
 que a plataforma já mostra a qualquer visitante, que é a mesma configuração do checkout. Onde ela não aparece,
 fica o selo.
 
-**Confirmar as lojas de selo logando (você no comando).** No fim da varredura, o assistente lista as lojas que
-só mostram selo e pergunta se você quer abri-las no navegador para confirmar. Se aceitar, a janela abre cada loja
-e **para quando a loja pede login**: você entra com os **seus** dados (e-mail e senha, na página da própria loja),
-e o programa lê o pagamento já logado e atualiza o gateway (selo → confirmado). Vai no seu ritmo, uma loja por
-vez, e o login fica guardado no perfil do navegador (`dados/navegador`) para a próxima. **O programa nunca recebe
-nem guarda a sua senha** — você digita direto na loja. Pode fechar a janela (do navegador ou do programa) no meio:
-cada loja é salva assim que é lida, e a planilha final abre sozinha com as confirmadas até ali; as que faltaram
-continuam como selo para a próxima vez. Também dá para rodar sozinho:
-`python -m prospector.navegador varredura.json --logar`. Observação: isso ajuda nas lojas que mostram o gateway
-numa página logada; onde o `robots.txt` proíbe o robô no carrinho/checkout, o programa não entra lá (só você, na
-janela).
+**Confirmar as lojas de selo:** veja [Conferir na tela de pagamento](#conferir-na-tela-de-pagamento-você-navega-o-programa-lê),
+logo abaixo.
 
 Leituras antigas chamavam de "confirmado" também o selo (antes dos três níveis) e o script ou plugin (antes dos
 quatro níveis). Ao juntar arquivos antigos, o gateway-alvo é corrigido pela evidência guardada: só selo → "selo";
 script, plugin ou endereço do gateway → "instalado". O "(confirmado)" de outros gateways nesses arquivos pode ser
 só instalado ou selo: releia as lojas para separar.
+
+### Conferir na tela de pagamento (você navega, o programa lê)
+
+Tem gateway que só aparece no fim da compra. Na patoloco.com.br, por exemplo, o site mostra só o selo do
+Mercado Pago, e o **PayPal** aparece apenas na tela "Escolha a forma de pagamento", depois do login. Para essas
+lojas, no fim da varredura (ou pela opção do menu, para uma varredura anterior), o assistente oferece conferir
+uma por uma na **tela de pagamento**:
+
+1. A janela do navegador abre a loja. Você põe **qualquer produto no carrinho** e segue até a **forma de
+   pagamento**, **sem finalizar** (o produto fica no carrinho da loja; não é pedido).
+2. Se a loja pedir **login ou cadastro**, você faz ali mesmo. Para não digitar tudo de novo em cada loja, a
+   janela **Meus dados** fica do lado: um clique num dado (nome, e-mail, celular, CPF, CEP, endereço…) copia; na
+   loja, clique no campo e aperte **Ctrl+V**. O CPF, o celular e o CEP são copiados só com os números.
+3. Quando a tela de pagamento aparece, o programa **lê as opções sozinho** e abre a **próxima loja**. Com a
+   patoloco, ele anota `Mercado Pago (confirmado); PayPal (confirmado)`, e nas colunas por meio,
+   `cartao_credito: Mercado Pago; PayPal` e `outros_meios: Mercado Pago` (a carteira dele). Se **todas** as opções
+   dizem o gateway, quem só tinha selo e não está na tela cai para "provável".
+4. Se as opções **não dizem o gateway** (só "Cartão de crédito", "Pix", "Boleto"), o programa avisa. Você pode
+   clicar na opção de cartão (às vezes o formulário mostra de quem é); em 1 minuto ele segue sozinho. A loja fica
+   anotada como conferida e não é oferecida de novo.
+
+Enquanto você navega na sua aba, **outra aba do programa lê a loja** (e já vai lendo a próxima): você não
+espera a leitura. **Enter** (na janela do programa) pula a loja. O **login fica guardado** no perfil do navegador
+(`dados/navegador`): da próxima vez, a loja não pede de novo. Pode fechar a janela do navegador ou do programa
+quando quiser: cada loja conferida já está salva e entra na planilha.
+
+**O que o programa não faz:** não clica, não preenche e não finaliza nada na loja. Não cria conta e não entra
+sozinho em lugar nenhum: quem faz tudo é você, na janela. **A senha não fica guardada** (você digita). Os seus
+dados ficam **só neste computador**, em `dados\meus_dados.json`, e o programa tira deles o que anota das lojas
+(o seu nome ou e-mail no topo da página logada não vira o contato da loja na planilha).
+
+Linha de comando: `python -m prospector.navegador varredura.json --pagamento` (as lojas só com selo do arquivo) e
+`python -m prospector.meus_dados` (guardar ou mudar os seus dados).
 
 ### Qual gateway faz o Pix, o cartão, o parcelado…
 
@@ -451,8 +480,11 @@ python tests/test_deteccao.py
   de `resultados/` entram na saída sem ler de novo; o assistente faz isso sempre).
 - **`navegador`**: reabre os bloqueados de um `.json`, de uma planilha (aba "Verificar manualmente") ou de uma
   lista `.txt`; `--sozinho` (o robô tenta de novo, devagar, e o navegador lê o resto sem pedir clique, 6 abas),
-  `--clique` (só os que pediram a verificação "não sou robô": você clica), `--alvo`, `--oculto`, `--espera`
-  (`0` = não pede clique), `--abas`, `--limite`, `--canal msedge|chrome`, `--produto`.
+  `--clique` (só os que pediram a verificação "não sou robô": você clica), `--pagamento` (as lojas só com selo,
+  uma por vez: você vai até a tela de pagamento e o programa lê as opções; abre a janela Meus dados), `--alvo`,
+  `--oculto`, `--espera` (`0` = não pede clique), `--abas`, `--limite`, `--canal msedge|chrome`, `--produto`.
+- **`meus_dados`**: guarda os dados que você copia e cola nos cadastros das lojas (`--janela` abre a janela de
+  copiar). Ficam só em `dados/meus_dados.json`; senha não.
 - **`compilar`**: sem `--alvo`, cria o Resumo e uma aba para cada gateway; com `--alvo Rede`, as abas
   "Rede - …"; `--nicho` separa "do nicho" e "outros nichos"; `--produto` separa quem vende o produto (com
   `--alvo`, a aba do gateway continua com todas as lojas dele, as do produto primeiro);

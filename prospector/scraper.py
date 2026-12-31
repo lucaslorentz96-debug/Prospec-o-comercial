@@ -116,6 +116,7 @@ class Result:
     _parc_txt: tuple = (0, 0)  # parcelas anunciadas no texto do site
     _txt_meios: list = field(default_factory=list, repr=False)  # (meio, gateway) ditos em frases
     _completo: bool = False  # achou a lista oficial de meios (checkout WooCommerce / janela da Nuvemshop)
+    _tela: dict = field(default_factory=dict, repr=False)  # tela de pagamento vista com você: gateway -> meios
     _cartao_direto: bool = False  # Tray: bandeiras sem gateway no nome = adquirente própria
     _prod_links: list = field(default_factory=list, repr=False)  # (nome, url) de links com o produto
     _prod_txt: int = 0  # vezes que o produto aparece no texto das páginas lidas
@@ -1034,6 +1035,37 @@ def _aplica_checkout(res: Result):
 
 def classify(res: Result, alvo: str):
     _aplica_checkout(res)
+    rotula(res, alvo)
+
+
+def aplica_tela(res: Result, tela: dict, alvo: str) -> bool:
+    """A tela de pagamento que você abriu na loja (no navegador) é a palavra final: o gateway que aparece nas
+    opções dela está ATIVO ("confirmado"), em cada meio que a opção diz ("Cartão de Crédito - Via PayPal").
+
+    Se TODAS as opções da tela dizem o seu gateway (tela "completa"), quem só aparecia no site (selo, código) e
+    não está nela fica "provável": pode estar desligado. Se alguma opção não diz quem cobra (ex.: só "Pix"),
+    nada é rebaixado. tela = navegador.ler_tela(...). False = a tela não mostrou o nome de nenhum gateway."""
+    gws = tela.get("gateways") or {}
+    if not gws:
+        return False
+    for gw in gws:
+        vistos = "; ".join(tela.get("rotulos", {}).get(gw, [])[:3]) or "formulário do gateway na tela"
+        res._gw.setdefault(gw, []).insert(0, ("ativo", f"na tela de pagamento (aberta por você): {vistos}"))
+    if tela.get("completa"):
+        aviso = ("aparece no site, mas não está entre as opções da tela de pagamento: "
+                 + "; ".join(tela.get("todos", [])[:6]))
+        for gw, ev in res._gw.items():
+            if gw in gws or all(lvl == "fraca" for lvl, _ in ev):
+                continue
+            ev[:] = [("fraca", aviso)] + [("fraca", e) for _, e in ev]
+        res._completo = True
+    res._tela = {gw: list(dict.fromkeys(m for m in meios if m)) for gw, meios in gws.items()}
+    rotula(res, alvo)
+    return True
+
+
+def rotula(res: Result, alvo: str):
+    """Nível de cada gateway pelas evidências, colunas de meio de pagamento e uso do gateway-alvo."""
     levels = {gw: nivel_de(ev) for gw, ev in res._gw.items()}
     res.gateways = "; ".join(f"{gw} ({ROTULO[lvl]})" for gw, lvl in sorted(levels.items(), key=lambda x: (NIVEL[x[1]], x[0])))
     res.alvo = alvo
